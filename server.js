@@ -853,7 +853,10 @@ const RATING_TIMEOUT_MS = intEnv('RATING_TIMEOUT_MS', 15000);
 const RATING_RECENT_MAX = 200;
 const predStore = createKvStore({ keyPrefix: 'offlinerss:pred:', ttlMs: ITEM_TTL_MS });
 const PRED_KEY = (guid) => `offlinerss:pred:${guid}`;
-const RECENT_KEY = 'offlinerss:pred:_recent';
+// Recent probabilities to rank against. (The first version ranked expected
+// time under ':_recent'; probabilities are on a different scale, so they get
+// their own list.)
+const RECENT_KEY = 'offlinerss:pred:_recent_p';
 const predCache = new BoundedCache({ maxEntries: 4000, ttlMs: DAY_MS });
 let historyMem = null;
 let lastRatingNote = '';
@@ -931,22 +934,20 @@ async function predictRatingsNow(feed, items, timeoutMs) {
     timeoutMs,
   });
   const byName = new Map((response.answers || []).map((a) => [a.name, a]));
-  const results = batch.map((item, i) => ratings.interpret(byName.get(`s${i}`), history.typicalMs));
+  const results = batch.map((item, i) => ratings.interpret(byName.get(`s${i}`)));
   const recent = ((await syncKv.command(['LRANGE', RECENT_KEY, '0', String(RATING_RECENT_MAX - 1)])) || []).map(Number);
-  const distribution = [...recent, ...results.filter(Boolean).map((r) => r.expectedMs)];
+  const distribution = [...recent, ...results.filter((p) => p != null)];
   const now = Date.now();
   const writes = [];
   batch.forEach((item, i) => {
-    const r = results[i];
-    if (!r) return;
-    const pct = ratings.percentile(r.expectedMs, distribution);
-    const sym = ratings.symbolFor(pct);
+    const probability = results[i];
+    if (probability == null) return;
+    const pct = ratings.percentile(probability, distribution);
     const holdout = ratings.inHoldout(item.guid, RATING_HOLDOUT_PERCENT);
     const pred = {
-      ...r,
+      probability,
       percentile: Number(pct.toFixed(3)),
-      symbol: sym.symbol,
-      symbolText: sym.text,
+      symbol: ratings.symbolFor(pct),
       // Too few ratings to rank against yet, or held out to measure the
       // symbols' effect: predicted and stored, but not shown.
       shown: !holdout && distribution.length >= 10,
@@ -957,7 +958,7 @@ async function predictRatingsNow(feed, items, timeoutMs) {
     };
     predCache.set(item.guid, pred);
     writes.push(['SET', PRED_KEY(item.guid), JSON.stringify(pred), 'NX', 'EX', String(Math.round(ITEM_TTL_MS / 1000))]);
-    writes.push(['LPUSH', RECENT_KEY, String(r.expectedMs)]);
+    writes.push(['LPUSH', RECENT_KEY, String(probability)]);
   });
   if (writes.length) {
     writes.push(['LTRIM', RECENT_KEY, '0', String(RATING_RECENT_MAX - 1)]);
@@ -965,7 +966,7 @@ async function predictRatingsNow(feed, items, timeoutMs) {
   }
   const u = response.usage || {};
   console.log(
-    `[rating] ${feed.key}: rated ${results.filter(Boolean).length}/${batch.length} in ${Date.now() - t0}ms ` +
+    `[rating] ${feed.key}: rated ${results.filter((p) => p != null).length}/${batch.length} in ${Date.now() - t0}ms ` +
       `(history ${history.size}, input tokens ${u.input_tokens ?? '?'}, cached ${u.input_tokens_details?.cached_tokens ?? '?'})`
   );
 }
@@ -995,7 +996,7 @@ async function rateItems(feed, items, { predict = true, deadline = Date.now() + 
   for (const item of items) {
     const pred = predCache.get(item.guid);
     if (!pred || !pred.shown || item.displayTitle) continue;
-    item.displayTitle = `${pred.symbol} ${ratings.formatDuration(pred.ifOpenedMs)} · ${item.title}`;
+    item.displayTitle = `${pred.symbol} ${item.title}`;
   }
 }
 

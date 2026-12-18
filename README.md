@@ -209,14 +209,14 @@ predicting a new story.
 With `OPENAI_API_KEY` set, each new story gets a rating in its title:
 
 ```
-⏫ 6m · The hidden cost of SQLite's WAL mode
-➖ 2m · Show HN: A tiny Forth for microcontrollers
-⏬ 1m · Company X raises Series B
+⏫ The hidden cost of SQLite's WAL mode
+➖ Show HN: A tiny Forth for microcontrollers
+⏬ Company X raises Series B
 ```
 
-The symbol ranks the story's expected engagement against your last 200
-rated stories: ⏫ top 10%, 🔼 next 20%, ➖ middle 40%, 🔽 next 20%, ⏬ bottom
-10%. The minutes are the expected time if you open it.
+The symbol ranks how likely the story is to be worth your time against your
+last 200 rated stories: ⏫ top 10%, 🔼 next 20%, ➖ middle 40%, 🔽 next 20%,
+⏬ bottom 10%.
 
 How it works (`lib/ratings.js`):
 
@@ -229,10 +229,11 @@ How it works (`lib/ratings.js`):
   between instances through KV. Nothing is shown until it has
   `RATING_MIN_LABELS` usable stories, with at least 5 opened and 5 not.
 - **Prediction.** One [Decisions API](https://developers.openai.com/api/docs/guides/decisions)
-  request per feed build with new stories: the history as JSON, and one
-  score question per story over the six engagement buckets. The answer's
-  probabilities are turned into time with your own typical time in each
-  bucket. Each story is rated once, when first seen; ratings are stored
+  request per feed build with new stories: the history as JSON, and one yes/no
+  question per story: will you find it worth your time (opened and engaged
+  for at least 45s, or starred, clicked through, or threads opened, matching
+  the labels)? The answer's probability is what's ranked. Each story is rated
+  once, when first seen; ratings are stored
   (`offlinerss:pred:<guid>`) and included in the labels export as
   `prediction`, for checking them against what happened.
 - **Prompt caching.** Everything before the questions is identical until the

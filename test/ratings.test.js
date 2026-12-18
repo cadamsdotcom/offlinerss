@@ -54,14 +54,7 @@ test('history examples describe what happened in words', () => {
   assert.equal(r.historyExample(row(3, { opened: true, engagedMs: null, strongSignal: false }, { reasons: ['bounced'] })).result, 'opened, bounced off the site');
 });
 
-test('typical time per bucket comes from the reader, when there are enough samples', () => {
-  const rows = [30, 40, 50].map((s, i) => row(i, { opened: true, engagedMs: s * 1000, strongSignal: false }, { bucket: 2 }));
-  const h = r.buildHistory(rows);
-  assert.equal(h.typicalMs[2], 40000);
-  assert.equal(h.typicalMs[4], r.DEFAULT_TYPICAL_MS[4]);
-});
-
-test('request: one score question per story, six levels, history as JSON', () => {
+test('request: one "worth your time" predicate per story, history as JSON', () => {
   const history = { examples: [{ title: 'a' }] };
   const req = r.buildRequest({ model: 'gpt-6-luna', history, stories: [{ title: 'x', feed: 'hn' }, { title: 'y', feed: 'lobsters' }] });
   assert.equal(req.model, 'gpt-6-luna');
@@ -70,42 +63,27 @@ test('request: one score question per story, six levels, history as JSON', () =>
   assert.equal(req.questions.length, 2);
   assert.deepEqual(req.questions.map((q) => q.name), ['s0', 's1']);
   for (const q of req.questions) {
-    assert.equal(q.type, 'score');
-    assert.equal(q.levels.length, 6);
+    assert.equal(q.type, 'predicate');
+    assert.equal(q.instructions[0].text, r.QUESTION);
     assert.equal(q.instructions[1].type, 'input_json');
   }
+  assert.equal(req.questions[1].instructions[1].data.title, 'y');
 });
 
-test('interpret: expected time, time if opened, chance of engaging', () => {
-  const typical = [0, 20000, 75000, 3.5 * MIN, 10 * MIN, 25 * MIN];
-  const answer = {
-    type: 'score', name: 's0', score: 2.1, confidence: 0.4,
-    probabilities: [
-      { value: 0, label: 'skipped', probability: 0.5 },
-      { value: 4, label: 'read fully', probability: 0.5 },
-    ],
-  };
-  const out = r.interpret(answer, typical);
-  assert.equal(out.expectedMs, 5 * MIN);
-  assert.equal(out.ifOpenedMs, 10 * MIN);
-  assert.equal(out.pEngaged, 0.5);
-  assert.equal(r.interpret({ type: 'refusal', name: 's0' }, typical), null);
+test('interpret: a predicate answer is the probability; anything else is no answer', () => {
+  assert.equal(r.interpret({ type: 'predicate', name: 's0', probability: 0.73219 }), 0.7322);
+  assert.equal(r.interpret({ type: 'predicate', name: 's0', probability: 1.2 }), 1);
+  assert.equal(r.interpret({ type: 'refusal', name: 's0' }), null);
+  assert.equal(r.interpret(undefined), null);
 });
 
 test('symbols by rank: top 10% ⏫ … bottom 10% ⏬', () => {
   const dist = Array.from({ length: 100 }, (_, i) => i);
-  assert.equal(r.symbolFor(r.percentile(95, dist)).symbol, '⏫');
-  assert.equal(r.symbolFor(r.percentile(75, dist)).symbol, '🔼');
-  assert.equal(r.symbolFor(r.percentile(50, dist)).symbol, '➖');
-  assert.equal(r.symbolFor(r.percentile(15, dist)).symbol, '🔽');
-  assert.equal(r.symbolFor(r.percentile(2, dist)).symbol, '⏬');
-});
-
-test('durations read naturally', () => {
-  assert.equal(r.formatDuration(20000), '<1m');
-  assert.equal(r.formatDuration(6.4 * MIN), '6m');
-  assert.equal(r.formatDuration(90 * MIN), '1.5h');
-  assert.equal(r.formatDuration(120 * MIN), '2h');
+  assert.equal(r.symbolFor(r.percentile(95, dist)), '⏫');
+  assert.equal(r.symbolFor(r.percentile(75, dist)), '🔼');
+  assert.equal(r.symbolFor(r.percentile(50, dist)), '➖');
+  assert.equal(r.symbolFor(r.percentile(15, dist)), '🔽');
+  assert.equal(r.symbolFor(r.percentile(2, dist)), '⏬');
 });
 
 test('holdout is stable per story and close to the requested share', () => {
