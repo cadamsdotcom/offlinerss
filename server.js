@@ -1001,17 +1001,12 @@ async function predictRatingsNow(feed, items, timeoutMs) {
 // stored title is never changed.
 async function rateItems(feed, items, { predict = true, deadline = Date.now() + RATING_TIMEOUT_MS } = {}) {
   if (RATINGS_ENABLED && syncKv.enabled && items.length) await lookUpOrPredict(feed, items, predict, deadline);
-  // Every title gets a symbol: the rating's, or ❔ when there's none to show
+  // Every title gets a symbol: the rating's, or ? when there's none to show
   // (ratings off, not enough labels yet, the call failed, or held out).
   for (const item of items) {
     if (item.displayTitle) continue;
     const pred = RATINGS_ENABLED ? predCache.get(item.guid) : null;
-    let symbol = null;
-    if (pred && !pred.holdout) {
-      // Ratings stored before the fixed cut-offs existed could be marked not
-      // shown only for lack of recent ratings to rank against; show those now.
-      symbol = pred.shown ? pred.symbol : pred.probability != null ? ratings.symbolForProbability(pred.probability) : null;
-    }
+    const symbol = pred && !pred.holdout ? ratings.displaySymbol(pred) : null;
     item.displayTitle = `${symbol || ratings.NO_RATING} ${item.title}`;
   }
 }

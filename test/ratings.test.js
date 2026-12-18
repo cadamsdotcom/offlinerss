@@ -77,13 +77,13 @@ test('interpret: a predicate answer is the probability; anything else is no answ
   assert.equal(r.interpret(undefined), null);
 });
 
-test('symbols by rank: top 10% ⏫ … bottom 10% ⏬', () => {
+test('symbols by rank: top 10% ▲▲ … bottom 10% ▼▼', () => {
   const dist = Array.from({ length: 100 }, (_, i) => i);
-  assert.equal(r.symbolFor(r.percentile(95, dist)), '⏫');
-  assert.equal(r.symbolFor(r.percentile(75, dist)), '🔼');
-  assert.equal(r.symbolFor(r.percentile(50, dist)), '➖');
-  assert.equal(r.symbolFor(r.percentile(15, dist)), '🔽');
-  assert.equal(r.symbolFor(r.percentile(2, dist)), '⏬');
+  assert.equal(r.symbolFor(r.percentile(95, dist)), '▲▲');
+  assert.equal(r.symbolFor(r.percentile(75, dist)), '▲');
+  assert.equal(r.symbolFor(r.percentile(50, dist)), '–');
+  assert.equal(r.symbolFor(r.percentile(15, dist)), '▼');
+  assert.equal(r.symbolFor(r.percentile(2, dist)), '▼▼');
 });
 
 test('holdout is stable per story and close to the requested share', () => {
@@ -102,11 +102,19 @@ test('request carries a prompt cache key, capped at 64 characters', () => {
 });
 
 test('too few recent ratings to rank against: fixed cut-offs, never hidden', () => {
-  assert.deepEqual(r.chooseSymbol(0.85, [0.1, 0.2]), { symbol: '⏫', percentile: null, rankedBy: 'fixed' });
-  assert.equal(r.chooseSymbol(0.5, []).symbol, '➖');
-  assert.equal(r.chooseSymbol(0.05, [0.3]).symbol, '⏬');
+  assert.deepEqual(r.chooseSymbol(0.85, [0.1, 0.2]), { symbol: '▲▲', percentile: null, rankedBy: 'fixed' });
+  assert.equal(r.chooseSymbol(0.5, []).symbol, '–');
+  assert.equal(r.chooseSymbol(0.05, [0.3]).symbol, '▼▼');
   const recent = Array.from({ length: 20 }, (_, i) => i / 20);
   const ranked = r.chooseSymbol(0.98, recent);
   assert.equal(ranked.rankedBy, 'recent');
-  assert.equal(ranked.symbol, '⏫');
+  assert.equal(ranked.symbol, '▲▲');
+});
+
+test('display symbol comes from the stored numbers, whatever symbol set it was stored with', () => {
+  assert.equal(r.displaySymbol({ symbol: '⏫', percentile: 0.95, shown: true }), '▲▲'); // old emoji-era rating
+  assert.equal(r.displaySymbol({ symbol: '➖', percentile: 0.2, rankedBy: 'recent', shown: true, probability: 0.9 }), '▼');
+  assert.equal(r.displaySymbol({ probability: 0.85, percentile: 0.3, shown: false }), '▲▲'); // ranked against too few: use the probability
+  assert.equal(r.displaySymbol({ probability: 0.5, percentile: null, rankedBy: 'fixed', shown: true }), '–');
+  assert.equal(r.displaySymbol({ expectedMs: 1000, shown: false }), null);
 });
