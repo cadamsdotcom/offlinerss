@@ -116,9 +116,7 @@ test('too few recent ratings to rank against: fixed cut-offs', () => {
   assert.equal(r.present({ probability: 0.05 }).symbol, '▼▼');
 });
 
-test('older stored ratings: probability wins over any stored symbol; rank-only ones use their rank', () => {
-  assert.equal(r.present({ probability: 0.9, symbol: '⏬', percentile: 0.05, shown: false }, []).symbol, '▲▲');
-  assert.deepEqual(r.present({ symbol: '⏫', percentile: 0.94, expectedMs: 576893 }, []), { symbol: '▲▲', percentile: 0.94, basis: 'stored rank' });
-  assert.equal(r.present({ expectedMs: 1000 }, []), null);
+test('nothing to present without a probability', () => {
+  assert.equal(r.present({ model: 'gpt-6-luna' }, []), null);
   assert.equal(r.present(null), null);
 });

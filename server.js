@@ -878,11 +878,11 @@ const RATING_TIMEOUT_MS = intEnv('RATING_TIMEOUT_MS', 15000);
 const RATING_RECENT_MAX = 200;
 const predStore = createKvStore({ keyPrefix: 'offlinerss:pred:', ttlMs: ITEM_TTL_MS });
 const PRED_KEY = (guid) => `offlinerss:pred:${guid}`;
-// Recent probabilities to rank against. (The first version ranked expected
-// time under ':_recent'; probabilities are on a different scale, so they get
-// their own list.)
-const RECENT_KEY = 'offlinerss:pred:_recent_p';
-const predCache = new BoundedCache({ maxEntries: 4000, ttlMs: DAY_MS });
+// Recent probabilities to rank against.
+const RECENT_KEY = 'offlinerss:pred:_ranking';
+// Ratings already read from KV. Short-lived, so a reset (see /debug) reaches
+// every instance within minutes.
+const predCache = new BoundedCache({ maxEntries: 4000, ttlMs: 10 * 60 * 1000 });
 let historyMem = null;
 let lastRatingNote = '';
 
@@ -1152,6 +1152,7 @@ app.get('/debug', async (req, res) => {
       days,
       instance: INSTANCE_ID,
       refresh: Math.min(Math.max(parseInt(req.query.refresh, 10) || 0, 0), 600),
+      notice: typeof req.query.notice === 'string' ? req.query.notice.slice(0, 300) : null,
       kv,
       tracking: tracking.enabled,
       sync: {
@@ -1189,6 +1190,39 @@ app.get('/debug', async (req, res) => {
   } catch (err) {
     await debugLog('debug', 'error', `debug page failed: ${err.message}`);
     res.status(500).type('text/plain').send('Debug page failed: ' + err.message);
+  }
+});
+
+// Reset ratings: deletes every stored rating, the ranking list and the cached
+// history (all keys under offlinerss:pred:), then they're rebuilt as stories
+// are served. Events, labels, sync state and the render cache are untouched.
+// A POST that needs the confirmation phrase typed, so a refresh or a link
+// preview can't trigger it.
+const RESET_PHRASE = 'reset ratings';
+app.post('/debug/reset-ratings', express.urlencoded({ extended: false, limit: '1kb' }), async (req, res) => {
+  const back = (notice) =>
+    res.redirect(303, `/debug?secret=${encodeURIComponent(req.query.secret)}&notice=${encodeURIComponent(notice)}`);
+  if (!syncKv.enabled) return res.status(503).type('text/plain').send('Needs the KV store.');
+  if (String((req.body && req.body.confirm) || '').trim().toLowerCase() !== RESET_PHRASE) {
+    return back(`Not reset: type "${RESET_PHRASE}" to confirm.`);
+  }
+  try {
+    const keys = [];
+    let cursor = '0';
+    do {
+      const [next, batch] = await syncKv.command(['SCAN', cursor, 'MATCH', 'offlinerss:pred:*', 'COUNT', '1000']);
+      keys.push(...(batch || []));
+      cursor = String(next);
+    } while (cursor !== '0');
+    for (let i = 0; i < keys.length; i += 500) await syncKv.command(['DEL', ...keys.slice(i, i + 500)]);
+    predCache.clear();
+    historyMem = null;
+    recentMem = null;
+    await debugLog('rating', 'warn', `ratings reset: deleted ${keys.length} key(s)`);
+    back(`Ratings reset: deleted ${keys.length} key(s). Stories are re-rated as they're served.`);
+  } catch (err) {
+    await debugLog('rating', 'error', `ratings reset failed: ${err.message}`);
+    back(`Reset failed: ${err.message}`);
   }
 });
 
