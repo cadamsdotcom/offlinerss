@@ -272,8 +272,7 @@ How it works (`lib/ratings.js`):
 exact request the rating model would get for the newest stories (`&n=`), with
 its size, without sending it.
 
-**Reset ratings** (under *Maintenance*, confirmed by typing `reset ratings`)
-deletes every stored rating, the list they're ranked against and the cached
+**Reset ratings** (under *Maintenance*, after a confirmation prompt) deletes every stored rating, the list they're ranked against and the cached
 rating history (all keys under `offlinerss:pred:`). Stories still being served
 are re-rated on the next build; titles NetNewsWire has already downloaded
 don't change. Events, labels, sync state and the render cache are untouched.

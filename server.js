@@ -1196,16 +1196,11 @@ app.get('/debug', async (req, res) => {
 // Reset ratings: deletes every stored rating, the ranking list and the cached
 // history (all keys under offlinerss:pred:), then they're rebuilt as stories
 // are served. Events, labels, sync state and the render cache are untouched.
-// A POST that needs the confirmation phrase typed, so a refresh or a link
-// preview can't trigger it.
-const RESET_PHRASE = 'reset ratings';
-app.post('/debug/reset-ratings', express.urlencoded({ extended: false, limit: '1kb' }), async (req, res) => {
+// POST only, so a refresh or a link preview can't trigger it.
+app.post('/debug/reset-ratings', async (req, res) => {
   const back = (notice) =>
     res.redirect(303, `/debug?secret=${encodeURIComponent(req.query.secret)}&notice=${encodeURIComponent(notice)}`);
   if (!syncKv.enabled) return res.status(503).type('text/plain').send('Needs the KV store.');
-  if (String((req.body && req.body.confirm) || '').trim().toLowerCase() !== RESET_PHRASE) {
-    return back(`Not reset: type "${RESET_PHRASE}" to confirm.`);
-  }
   try {
     const keys = [];
     let cursor = '0';
