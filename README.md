@@ -239,10 +239,9 @@ How it works (`lib/ratings.js`):
   the labels)? Each story is rated once, when first seen. Only the model's
   answer is stored (probability, model, history size, time); the rank, the
   symbol and whether it's held out are worked out each time a title is
-  produced, so changing how ratings are shown never touches stored data. The
-  stored ratings are
-  (`offlinerss:pred:<guid>`) and included in the labels export as
-  `prediction`, for checking them against what happened.
+  produced, so changing how ratings are shown never touches stored data.
+  Stored ratings (`offlinerss:pred:<guid>`) are included in the labels export
+  as `prediction`, for checking them against what happened.
 - **Prompt caching.** Everything before the questions is identical until the
   history is rebuilt, and is sent with a `prompt_cache_key` for that history
   version, so repeat calls read it from OpenAI's prompt cache. An instance makes
