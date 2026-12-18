@@ -145,6 +145,52 @@ The script only reports while the reader is online; offline reads send
 nothing. NetNewsWire's own "Open in Browser" command bypasses the page, so only
 clicks on links inside the item are seen.
 
+## Labels and exports
+
+The event log is turned into one labelled row per story by `lib/labels.js`
+(rules tested in `test/labels.test.js`; run `npm test`). Both exports need
+`?secret=` and KV:
+
+```bash
+# One labelled row per story available in the last 90 days (JSON Lines)
+curl -s "https://<your-deployment>/export/labels.jsonl?secret=$API_SECRET&days=90" > labels.jsonl
+
+# The raw event log for a range of UTC days (default: the last 7); keep a copy
+curl -s "https://<your-deployment>/export/events.jsonl?secret=$API_SECRET&from=2026-12-01&to=2026-12-31" > events-2026-12.jsonl
+```
+
+How a story is labelled, from its page views (grouped by the per-view id,
+each taking its highest-`seq` totals) and its sync events:
+
+| Interest | Reason | When |
+|---|---|---|
+| `positive` | `starred` | Starred in NetNewsWire |
+| `positive` | `kept_unread` | Marked unread again after being read |
+| `positive` | `clicked_out` | Clicked a link out (not a bounce), including when no return was seen |
+| `positive` | `expanded_threads` | Opened a comment thread |
+| `positive` | `read` | Engaged at least 45s (time on the page plus time away after a click-out, capped at 30 min per click) |
+| `positive` | `read_fully` | Read time at least 80% of the article's expected reading time (short articles) |
+| `weak_positive` | `bounced` | Clicked out but came back within 10s (paywall, bot wall: intent, not a judgment) |
+| `weak_positive` | `opened` | Opened for 10–45s without a stronger signal |
+| `weak_positive` | `read_offline` | Read according to sync, with no page view (read offline) |
+| `weak_positive` | `opened_no_js` | Only the no-JavaScript image recorded an open |
+| `negative` | `glanced` | Opened for under 10s |
+| `negative` | `gave_up` | Opened for 10–45s, under 20% of the article's expected reading time |
+| `negative` | `not_opened` | Not opened within 7 days of becoming available, while you opened at least 3 other stories in that time |
+| `weak_negative` | `dismissed` | Marked read in a sync request of 10+ items with no page view ("mark all as read") |
+| `neutral` | `passed_over` | Only near-instant views followed within 1.5s by another open on the same device (moving through the list) |
+| `neutral` | `reader_away` | Not opened, but you weren't reading that week |
+| `pending` | | Not opened yet and the 7 days aren't up |
+
+Each row also has the measurements: `activeMs`, `awayMs`, `engagedMs`,
+`depth`, `disc`, `articleCollapsed`, `expands`, `collapses`, `clicks` (by
+kind), `bounced`, `views`, `devices`, `timeToOpenMs`, `articleWords`,
+`expectedMs` and `readFraction` (against your reading speed, estimated from
+articles read to the end; 230 wpm until there are 5 of those), sync state, and
+an engagement `bucket` (0–5: skipped, glanced, skimmed, read some, read fully,
+deep, on `engagedMs`; null when the time isn't known). Page-view times come
+from the device's clock and sync times from the server's.
+
 ## Syncing with NetNewsWire
 
 offlinerss can also act as the sync server for a NetNewsWire **FreshRSS**

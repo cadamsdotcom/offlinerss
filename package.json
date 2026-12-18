@@ -5,7 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node --env-file=.env server.js",
-    "start:prod": "node server.js"
+    "start:prod": "node server.js",
+    "test": "node --test"
   },
   "keywords": [
     "rss",

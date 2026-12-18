@@ -9,6 +9,8 @@ const { FEEDS, fetchSourceItems } = require('./lib/feeds');
 const { createTracking, PIXEL_GIF } = require('./lib/tracking');
 const { createSyncStore, itemIdFor } = require('./lib/syncstore');
 const { createReaderApi } = require('./lib/readerapi');
+const { createLabelData } = require('./lib/labeldata');
+const { labelStories } = require('./lib/labels');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -821,6 +823,55 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
 
   return buildRss(feed, items, selfUrl);
 }
+
+// Exports (see README "Labels and exports"). Both stream JSON Lines.
+//
+// /export/labels.jsonl?days=90  one labelled row per story that became
+//   available in the last `days` days, newest first. The reading speed the
+//   labels were computed with is in the X-Reader-Wpm header.
+// /export/events.jsonl?from=YYYY-MM-DD&to=YYYY-MM-DD  the raw event log for
+//   those UTC days (default: the last 7), for keeping a durable copy.
+const labelData = createLabelData({ kv: syncKv });
+const isDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && Number.isFinite(Date.parse(s));
+
+app.get('/export/labels.jsonl', async (req, res) => {
+  if (!syncKv.enabled) return res.status(503).type('text/plain').send('Exports need the KV store.');
+  try {
+    const days = Math.min(Math.max(parseInt(req.query.days, 10) || 90, 1), 400);
+    const now = Date.now();
+    const since = now - days * DAY_MS;
+    const [stories, events] = await Promise.all([
+      labelData.loadStories(since),
+      // Events up to a day before the window too, so a story's earliest
+      // views are never cut off.
+      labelData.loadEvents(since - DAY_MS, now),
+    ]);
+    const { rows, wpm, wpmSamples } = labelStories(stories, events, { now });
+    rows.sort((a, b) => b.availableAt - a.availableAt);
+    res.set({ 'X-Reader-Wpm': String(wpm), 'X-Reader-Wpm-Samples': String(wpmSamples), 'X-Story-Count': String(rows.length) });
+    res.type('application/x-ndjson').send(rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''));
+  } catch (err) {
+    console.error(`[export] labels failed: ${err.message}`);
+    res.status(500).type('text/plain').send('Export failed: ' + err.message);
+  }
+});
+
+app.get('/export/events.jsonl', async (req, res) => {
+  if (!syncKv.enabled) return res.status(503).type('text/plain').send('Exports need the KV store.');
+  const now = Date.now();
+  const to = isDay(req.query.to) ? Date.parse(req.query.to) : now;
+  const from = isDay(req.query.from) ? Date.parse(req.query.from) : to - 6 * DAY_MS;
+  if (from > to || to - from > 400 * DAY_MS) {
+    return res.status(400).type('text/plain').send('from must be on or before to, at most 400 days apart');
+  }
+  try {
+    const lines = await labelData.loadEventLines(from, to);
+    res.type('application/x-ndjson').send(lines.join('\n') + (lines.length ? '\n' : ''));
+  } catch (err) {
+    console.error(`[export] events failed: ${err.message}`);
+    res.status(500).type('text/plain').send('Export failed: ' + err.message);
+  }
+});
 
 // Feed routes: /hn.xml and /lobsters.xml
 app.get('/:feed.xml', async (req, res) => {
