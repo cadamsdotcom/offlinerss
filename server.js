@@ -1001,7 +1001,7 @@ async function predictRatingsNow(feed, items, timeoutMs) {
 // stored title is never changed.
 async function rateItems(feed, items, { predict = true, deadline = Date.now() + RATING_TIMEOUT_MS } = {}) {
   if (RATINGS_ENABLED && syncKv.enabled && items.length) await lookUpOrPredict(feed, items, predict, deadline);
-  // Every title gets a symbol: the rating's, or ⏸️ when there's none to show
+  // Every title gets a symbol: the rating's, or ❔ when there's none to show
   // (ratings off, not enough labels yet, the call failed, or held out).
   for (const item of items) {
     if (item.displayTitle) continue;
