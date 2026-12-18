@@ -101,20 +101,24 @@ test('request carries a prompt cache key, capped at 64 characters', () => {
   assert.equal('prompt_cache_key' in r.buildRequest({ model: 'm', history: { examples: [] }, stories: [{ title: 'x' }] }), false);
 });
 
-test('too few recent ratings to rank against: fixed cut-offs, never hidden', () => {
-  assert.deepEqual(r.chooseSymbol(0.85, [0.1, 0.2]), { symbol: '▲▲', percentile: null, rankedBy: 'fixed' });
-  assert.equal(r.chooseSymbol(0.5, []).symbol, '–');
-  assert.equal(r.chooseSymbol(0.05, [0.3]).symbol, '▼▼');
+test('presentation is worked out from the stored probability, never stored', () => {
   const recent = Array.from({ length: 20 }, (_, i) => i / 20);
-  const ranked = r.chooseSymbol(0.98, recent);
-  assert.equal(ranked.rankedBy, 'recent');
-  assert.equal(ranked.symbol, '▲▲');
+  assert.deepEqual(r.present({ probability: 0.98 }, recent), { symbol: '▲▲', percentile: 1, basis: 'rank' });
+  assert.equal(r.present({ probability: 0.01 }, recent).symbol, '▼▼');
+  // The same rating ranks differently as the recent ratings change.
+  assert.equal(r.present({ probability: 0.5 }, recent).symbol, '–');
+  assert.equal(r.present({ probability: 0.5 }, recent.map((x) => x / 4)).symbol, '▲▲');
 });
 
-test('display symbol comes from the stored numbers, whatever symbol set it was stored with', () => {
-  assert.equal(r.displaySymbol({ symbol: '⏫', percentile: 0.95, shown: true }), '▲▲'); // old emoji-era rating
-  assert.equal(r.displaySymbol({ symbol: '➖', percentile: 0.2, rankedBy: 'recent', shown: true, probability: 0.9 }), '▼');
-  assert.equal(r.displaySymbol({ probability: 0.85, percentile: 0.3, shown: false }), '▲▲'); // ranked against too few: use the probability
-  assert.equal(r.displaySymbol({ probability: 0.5, percentile: null, rankedBy: 'fixed', shown: true }), '–');
-  assert.equal(r.displaySymbol({ expectedMs: 1000, shown: false }), null);
+test('too few recent ratings to rank against: fixed cut-offs', () => {
+  assert.deepEqual(r.present({ probability: 0.85 }, [0.1, 0.2]), { symbol: '▲▲', percentile: null, basis: 'cut-offs' });
+  assert.equal(r.present({ probability: 0.5 }, []).symbol, '–');
+  assert.equal(r.present({ probability: 0.05 }).symbol, '▼▼');
+});
+
+test('older stored ratings: probability wins over any stored symbol; rank-only ones use their rank', () => {
+  assert.equal(r.present({ probability: 0.9, symbol: '⏬', percentile: 0.05, shown: false }, []).symbol, '▲▲');
+  assert.deepEqual(r.present({ symbol: '⏫', percentile: 0.94, expectedMs: 576893 }, []), { symbol: '▲▲', percentile: 0.94, basis: 'stored rank' });
+  assert.equal(r.present({ expectedMs: 1000 }, []), null);
+  assert.equal(r.present(null), null);
 });

@@ -236,8 +236,11 @@ How it works (`lib/ratings.js`):
   request per feed build with new stories: the history as JSON, and one yes/no
   question per story: will you find it worth your time (opened and engaged
   for at least 45s, or starred, clicked through, or threads opened, matching
-  the labels)? The answer's probability is what's ranked. Each story is rated
-  once, when first seen; ratings are stored
+  the labels)? Each story is rated once, when first seen. Only the model's
+  answer is stored (probability, model, history size, time); the rank, the
+  symbol and whether it's held out are worked out each time a title is
+  produced, so changing how ratings are shown never touches stored data. The
+  stored ratings are
   (`offlinerss:pred:<guid>`) and included in the labels export as
   `prediction`, for checking them against what happened.
 - **Prompt caching.** Everything before the questions is identical until the

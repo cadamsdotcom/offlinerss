@@ -960,21 +960,15 @@ async function predictRatingsNow(feed, items, timeoutMs) {
   });
   const byName = new Map((response.answers || []).map((a) => [a.name, a]));
   const results = batch.map((item, i) => ratings.interpret(byName.get(`s${i}`)));
-  const recent = ((await syncKv.command(['LRANGE', RECENT_KEY, '0', String(RATING_RECENT_MAX - 1)])) || []).map(Number);
-  const distribution = [...recent, ...results.filter((p) => p != null)];
   const now = Date.now();
   const writes = [];
   batch.forEach((item, i) => {
     const probability = results[i];
     if (probability == null) return;
-    const holdout = ratings.inHoldout(item.guid, RATING_HOLDOUT_PERCENT);
+    // Only the model's answer and where it came from; rank, symbol and
+    // holdout are worked out when the title is produced (see presentRating).
     const pred = {
       probability,
-      ...ratings.chooseSymbol(probability, distribution),
-      // Held out to measure the symbols' effect: predicted and stored, but
-      // not shown.
-      shown: !holdout,
-      holdout,
       model: response.model || RATING_MODEL,
       historySize: history.size,
       at: now,
@@ -986,6 +980,7 @@ async function predictRatingsNow(feed, items, timeoutMs) {
   if (writes.length) {
     writes.push(['LTRIM', RECENT_KEY, '0', String(RATING_RECENT_MAX - 1)]);
     await syncKv.pipeline(writes);
+    recentMem = null; // re-read with the new ratings
   }
   const u = response.usage || {};
   await debugLog(
@@ -999,15 +994,33 @@ async function predictRatingsNow(feed, items, timeoutMs) {
 // Attach ratings to items: the stored one, or a new prediction when `predict`
 // and there's time before `deadline`. The symbol prefixes the title; the
 // stored title is never changed.
+// The recent probabilities ratings are ranked against (raw data, read from KV
+// at most once a minute per instance).
+let recentMem = null;
+async function recentRatings() {
+  if (recentMem && Date.now() - recentMem.at < 60 * 1000) return recentMem.values;
+  const raw = syncKv.enabled ? await syncKv.command(['LRANGE', RECENT_KEY, '0', String(RATING_RECENT_MAX - 1)]) : [];
+  recentMem = { at: Date.now(), values: (raw || []).map(Number).filter(Number.isFinite) };
+  return recentMem.values;
+}
+
+// How a story's rating is shown right now: symbol, rank and basis, or the
+// no-rating symbol (no rating, or held out to measure the symbols' effect).
+function presentRating(guid, pred, recent) {
+  const held = ratings.inHoldout(guid, RATING_HOLDOUT_PERCENT);
+  const shown = !held && ratings.present(pred, recent);
+  return shown ? { ...shown, held } : { symbol: ratings.NO_RATING, percentile: null, basis: held ? 'held out' : 'none', held };
+}
+
 async function rateItems(feed, items, { predict = true, deadline = Date.now() + RATING_TIMEOUT_MS } = {}) {
   if (RATINGS_ENABLED && syncKv.enabled && items.length) await lookUpOrPredict(feed, items, predict, deadline);
   // Every title gets a symbol: the rating's, or ? when there's none to show
   // (ratings off, not enough labels yet, the call failed, or held out).
+  const recent = RATINGS_ENABLED ? await recentRatings().catch(() => []) : [];
   for (const item of items) {
     if (item.displayTitle) continue;
     const pred = RATINGS_ENABLED ? predCache.get(item.guid) : null;
-    const symbol = pred && !pred.holdout ? ratings.displaySymbol(pred) : null;
-    item.displayTitle = `${symbol || ratings.NO_RATING} ${item.title}`;
+    item.displayTitle = `${presentRating(item.guid, pred, recent).symbol} ${item.title}`;
   }
 }
 
@@ -1099,6 +1112,8 @@ app.get('/debug', async (req, res) => {
     ]);
     const { rows, wpm, wpmSamples } = labelStories(stories, events, { now });
     rows.sort((a, b) => b.availableAt - a.availableAt);
+    const recent = await recentRatings().catch(() => []);
+    for (const r of rows) r.presented = presentRating(r.guid, r.prediction, recent);
     const titles = new Map(rows.map((r) => [r.guid, r.title]));
     const latest = [...events]
       .sort((a, b) => b.rx - a.rx)
