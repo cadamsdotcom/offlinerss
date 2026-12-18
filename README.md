@@ -214,8 +214,7 @@ With `OPENAI_API_KEY` set, each new story gets a rating in its title:
 ⏬ 1m · Company X raises Series B
 ```
 
-and a line at the top of the item ("⏫ top 10% for you · about 6m if you open
-it"). The symbol ranks the story's expected engagement against your last 200
+The symbol ranks the story's expected engagement against your last 200
 rated stories: ⏫ top 10%, 🔼 next 20%, ➖ middle 40%, 🔽 next 20%, ⏬ bottom
 10%. The minutes are the expected time if you open it.
 

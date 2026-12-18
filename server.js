@@ -971,8 +971,8 @@ async function predictRatingsNow(feed, items, timeoutMs) {
 }
 
 // Attach ratings to items: the stored one, or a new prediction when `predict`
-// and there's time before `deadline`. A shown rating prefixes the title (and
-// adds a line at the top of the item); the stored title is never changed.
+// and there's time before `deadline`. A shown rating prefixes the title; the
+// stored title is never changed.
 async function rateItems(feed, items, { predict = true, deadline = Date.now() + RATING_TIMEOUT_MS } = {}) {
   if (!RATINGS_ENABLED || !syncKv.enabled || !items.length) return;
   try {
@@ -995,11 +995,7 @@ async function rateItems(feed, items, { predict = true, deadline = Date.now() + 
   for (const item of items) {
     const pred = predCache.get(item.guid);
     if (!pred || !pred.shown || item.displayTitle) continue;
-    const minutes = ratings.formatDuration(pred.ifOpenedMs);
-    item.displayTitle = `${pred.symbol} ${minutes} · ${item.title}`;
-    item.contentHtml =
-      `<p style="font-size:12px;color:#888;margin:0 0 10px 0;">${pred.symbol} ${escapeXml(pred.symbolText)} · ` +
-      `about ${minutes} if you open it</p>` + (item.contentHtml || '');
+    item.displayTitle = `${pred.symbol} ${ratings.formatDuration(pred.ifOpenedMs)} · ${item.title}`;
   }
 }
 
