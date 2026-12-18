@@ -7,6 +7,8 @@ const { createKvStore } = require('./lib/kvstore');
 const { renderDiscussion, renderArticle, renderFallback } = require('./lib/render');
 const { FEEDS, fetchSourceItems } = require('./lib/feeds');
 const { createTracking, PIXEL_GIF } = require('./lib/tracking');
+const { createSyncStore, itemIdFor } = require('./lib/syncstore');
+const { createReaderApi } = require('./lib/readerapi');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -183,6 +185,157 @@ async function recordServed(feed, items) {
   );
 }
 
+// Sync server (see lib/readerapi.js and README "Syncing with NetNewsWire").
+// NetNewsWire fetches each synced item's content once and never again, so an
+// item only joins the sync index once its content is ready: never while a
+// render is still unfinished, and not while a render has failed unless it
+// keeps failing past the grace period. SYNC_SETTLE_MINUTES optionally holds new
+// stories back so their threads can grow before they're fetched.
+const SYNC_ENABLED = !/^(0|off|false|no)$/i.test(process.env.SYNC || '');
+const minutes = (name, dflt) => parseFloat(process.env[name] || String(dflt)) * 60 * 1000;
+const SYNC_RETENTION_MS = parseInt(process.env.SYNC_RETENTION_DAYS || '30', 10) * DAY_MS;
+const SYNC_SETTLE_MS = minutes('SYNC_SETTLE_MINUTES', 0);
+const SYNC_REFRESH_MS = minutes('SYNC_REFRESH_MINUTES', 10);
+const SYNC_FAILURE_GRACE_MS = minutes('SYNC_FAILURE_GRACE_MINUTES', 120);
+// Render budget for sync requests. Shorter than a feed build's, so NetNewsWire
+// gets an answer well inside its request timeout; anything unfinished joins on
+// a later refresh (and the abandoned renders still fill the cache).
+const SYNC_BUDGET_MS = parseInt(process.env.SYNC_BUDGET_MS || '20000', 10);
+const SYNC_MAX_CONTENT_BYTES = parseInt(process.env.SYNC_MAX_CONTENT_BYTES || String(8 * 1024 * 1024), 10);
+const syncKv = createKvStore();
+const syncStore = createSyncStore({ kv: syncKv, recordTtlMs: SYNC_RETENTION_MS + 7 * DAY_MS });
+if (!SYNC_ENABLED) syncStore.enabled = false;
+// Guids already in the index (skip re-adding), and when this instance first
+// saw each not-yet-indexed guid (for the failure grace period).
+const syncIndexed = new BoundedCache({ maxEntries: 4000, ttlMs: SYNC_RETENTION_MS });
+const syncFirstSeen = new BoundedCache({ maxEntries: 4000, ttlMs: DAY_MS });
+const syncLastRefresh = new Map();
+let syncLastPrune = 0;
+
+// Add a build's ready items to the sync index.
+async function indexForSync(feed, sources, items) {
+  if (!syncStore.enabled) return;
+  const now = Date.now();
+  const entries = [];
+  for (const item of items) {
+    if (!item.src || syncIndexed.get(item.guid)) continue;
+    if (item.budgeted) continue;
+    if (!syncFirstSeen.get(item.guid)) syncFirstSeen.set(item.guid, now);
+    if (item.renderFailed && now - syncFirstSeen.get(item.guid) < SYNC_FAILURE_GRACE_MS) continue;
+    const src = item.src;
+    const visibleAt = now + SYNC_SETTLE_MS;
+    entries.push({
+      id: itemIdFor(item.guid),
+      feed: feed.key,
+      visibleAt,
+      record: {
+        guid: item.guid,
+        feed: feed.key,
+        firstSeenAt: syncFirstSeen.get(item.guid),
+        visibleAt,
+        src: {
+          id: src.id,
+          title: src.title,
+          link: src.link,
+          commentsUrl: src.commentsUrl,
+          author: src.author,
+          pubDate: src.pubDate,
+          origDescription: src.origDescription ? String(src.origDescription).slice(0, 2000) : null,
+        },
+      },
+    });
+  }
+  if (!entries.length) return;
+  try {
+    const added = await syncStore.add(entries);
+    for (const e of entries) syncIndexed.set(e.record.guid, true);
+    if (added) console.log(`[sync] ${feed.key}: indexed ${added} new item(s)`);
+  } catch (err) {
+    console.error(`[sync] ${feed.key}: indexing failed: ${err.message}`);
+  }
+}
+
+// Pull new stories into the index: rebuild each feed whose last rebuild on this
+// instance is older than SYNC_REFRESH_MINUTES. Called on a NetNewsWire refresh.
+async function syncRefresh(baseUrl) {
+  const start = Date.now();
+  await Promise.all(
+    Object.values(FEEDS).map(async (feed) => {
+      if (start - (syncLastRefresh.get(feed.key) || 0) < SYNC_REFRESH_MS) return;
+      syncLastRefresh.set(feed.key, start);
+      try {
+        const { items: sources } = await getSourceItems(feed);
+        const { items, stats } = await assembleItems(feed, sources, baseUrl, {
+          deadline: start + SYNC_BUDGET_MS,
+        });
+        await recordServed(feed, items);
+        await indexForSync(feed, sources, items);
+        console.log(
+          `[sync] ${feed.key} refreshed in ${Date.now() - start}ms (rendered ${stats.rendered}, ` +
+            `failed ${stats.failed}, budgeted ${stats.budgeted})`
+        );
+      } catch (err) {
+        console.error(`[sync] ${feed.key} refresh failed: ${err.message}`);
+      }
+    })
+  );
+  if (start - syncLastPrune > 6 * 60 * 60 * 1000) {
+    syncLastPrune = start;
+    try {
+      const n = await syncStore.prune(start - SYNC_RETENTION_MS, Object.keys(FEEDS));
+      if (n) console.log(`[sync] pruned ${n} item(s) older than ${SYNC_RETENTION_MS / DAY_MS} days`);
+    } catch (err) {
+      console.error(`[sync] prune failed: ${err.message}`);
+    }
+  }
+}
+
+// Render stored items for NetNewsWire, from the render cache where possible.
+// Returns guid -> item for items that are ready; unfinished ones are left out.
+async function syncContentsFor(records, baseUrl) {
+  const deadline = Date.now() + SYNC_BUDGET_MS;
+  const byFeed = new Map();
+  for (const rec of records) {
+    if (!FEEDS[rec.feed] || !rec.src) continue;
+    if (!byFeed.has(rec.feed)) byFeed.set(rec.feed, []);
+    byFeed.get(rec.feed).push(rec.src);
+  }
+  const ready = new Map();
+  await Promise.all(
+    [...byFeed].map(async ([key, sources]) => {
+      const { items } = await assembleItems(FEEDS[key], sources, baseUrl, { deadline });
+      for (const item of items) if (!item.budgeted) ready.set(item.guid, item);
+    })
+  );
+  return ready;
+}
+
+// Read/starred changes from NetNewsWire, into the reading-signal log.
+async function logSyncEvents(changes, batchSize, userAgent) {
+  if (!tracking.enabled) return;
+  const ids = [...new Set(changes.flatMap((c) => c.ids))];
+  const recs = await syncStore.records(ids);
+  const rx = Date.now();
+  const dev = tracking.deviceOf(userAgent);
+  const names = { read: ['unread', 'read'], starred: ['unstar', 'star'] };
+  const events = [];
+  for (const c of changes) {
+    for (const id of c.ids) {
+      const rec = recs.get(id);
+      events.push({
+        src: 'sync',
+        g: rec ? rec.guid : null,
+        id,
+        ev: names[c.state][c.on ? 1 : 0],
+        rx,
+        dev,
+        batch: batchSize,
+      });
+    }
+  }
+  await storeEvents(events);
+}
+
 // Fetch the source story list, but never let a slow/failed source fetch break an
 // otherwise-serveable feed. On success, refresh the last-good copy (L1 + L2). On
 // failure, fall back to the last good list (L1 then L2). Only a failure with no
@@ -234,10 +387,16 @@ app.get('/health', (_req, res) => res.type('text/plain').send('ok'));
 // inside feed items, which carry a per-item key instead (checked in
 // cleanEvent). The tracker posts JSON as text/plain via sendBeacon, so the
 // cross-origin request needs no CORS preflight and its response is never read.
-async function storeEvent(ev) {
-  const day = new Date(ev.rx).toISOString().slice(0, 10);
-  await eventStore.rpush(day, JSON.stringify(ev));
+async function storeEvents(events) {
+  const byDay = new Map();
+  for (const ev of events) {
+    const day = new Date(ev.rx).toISOString().slice(0, 10);
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(JSON.stringify(ev));
+  }
+  await Promise.all([...byDay].map(([day, lines]) => eventStore.rpush(day, lines)));
 }
+const storeEvent = (ev) => storeEvents([ev]);
 
 app.post('/events', express.text({ type: () => true, limit: '8kb' }), async (req, res) => {
   if (!tracking.enabled) return res.status(404).end();
@@ -268,6 +427,26 @@ app.get('/events.gif', async (req, res) => {
   }
   res.set('Cache-Control', 'no-store').type('image/gif').send(PIXEL_GIF);
 });
+
+// The sync server authenticates with its own login (see lib/readerapi.js), so
+// it's mounted ahead of the ?secret check.
+app.use(
+  '/greader',
+  createReaderApi({
+    secret: SECRET,
+    password: process.env.SYNC_PASSWORD || SECRET,
+    store: syncStore,
+    feeds: FEEDS,
+    baseUrlOf,
+    refresh: syncRefresh,
+    contentsFor: syncContentsFor,
+    logSyncEvents,
+    maxContentBytes: SYNC_MAX_CONTENT_BYTES,
+    unavailableMessage: SYNC_ENABLED
+      ? 'Sync needs the KV store (KV_REST_API_URL / KV_REST_API_TOKEN).'
+      : 'Sync is turned off (SYNC=off).',
+  })
+);
 
 // Auth middleware - require ?secret=xxx (mirrors tpcal).
 app.use((req, res, next) => {
@@ -455,17 +634,15 @@ function buildRss(feed, items, selfUrl) {
   return parts.join('\n');
 }
 
-async function buildFeedXml(feed, selfUrl, baseUrl) {
-  const buildStart = Date.now();
-  // Query the source feed once. Each source story becomes one output item, in
-  // original order: the reader-mode article (collapsible) above its discussion.
-  const srcStart = Date.now();
-  const { items: sources, stale: sourceStale } = await getSourceItems(feed);
-  console.log(
-    `[build] ${feed.key} source: ${sources.length} stories in ${Date.now() - srcStart}ms` +
-      (sourceStale ? ' (STALE — live source fetch failed, served last-good list)' : '')
-  );
-
+/**
+ * Render a list of source stories into feed items (each with `contentHtml`),
+ * in the given order. Used by the RSS feeds and by the sync server, which
+ * rebuilds items from stored source stories. Renders are capped at `deadline`
+ * (epoch ms): anything unfinished gets a link-out fallback and its item is
+ * flagged `budgeted`; an item with a part whose render failed is flagged
+ * `renderFailed`.
+ */
+async function assembleItems(feed, sources, baseUrl, { deadline }) {
   const items = [];
   const tasks = [];
   for (const src of sources) {
@@ -494,6 +671,7 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
         author: src.author,
         commentsUrl: src.commentsUrl,
         origDescription: src.origDescription,
+        src,
       };
       items.push(selfItem);
       if (target) {
@@ -516,6 +694,7 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
       author: src.author,
       commentsUrl: src.commentsUrl,
       origDescription: src.origDescription,
+      src,
       parts: {},
     };
     items.push(storyItem);
@@ -549,6 +728,7 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
       // failure is negative-cached (short TTL) in getEntryHtml, so the next few
       // builds serve this fallback cheaply instead of re-attempting the render.
       // getEntryHtml already logged the failure/skip; no need to log again here.
+      t.item.renderFailed = true;
       put(t, fallback(t, err));
     }
   });
@@ -566,7 +746,7 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
     budgetTimer = setTimeout(() => {
       budgetHit = true;
       resolve();
-    }, Math.max(0, buildStart + BUILD_BUDGET_MS - Date.now()));
+    }, Math.max(0, deadline - Date.now()));
     if (typeof budgetTimer.unref === 'function') budgetTimer.unref();
   });
   await Promise.race([renderAll, budgetGuard]);
@@ -578,11 +758,12 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
     for (const t of tasks) {
       if (!has(t)) {
         stats.budgeted++;
+        t.item.budgeted = true;
         put(t, fallback(t, new Error('Render exceeded the build time budget; serving link-out fallback')));
       }
     }
     console.warn(
-      `[build] ${feed.key} hit ${BUILD_BUDGET_MS}ms budget — ${stats.budgeted} entr${
+      `[build] ${feed.key} hit the build time budget — ${stats.budgeted} entr${
         stats.budgeted === 1 ? 'y' : 'ies'
       } served as link-out fallback`
     );
@@ -607,12 +788,32 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
       (item.contentHtml || '') +
       tracking.snippet({ guid: item.guid, baseUrl, orig: item.link, thread: item.commentsUrl });
   }
+  return { items, stats, taskCount: tasks.length };
+}
+
+async function buildFeedXml(feed, selfUrl, baseUrl) {
+  const buildStart = Date.now();
+  // Query the source feed once. Each source story becomes one output item, in
+  // original order: the reader-mode article (collapsible) above its discussion.
+  const srcStart = Date.now();
+  const { items: sources, stale: sourceStale } = await getSourceItems(feed);
+  console.log(
+    `[build] ${feed.key} source: ${sources.length} stories in ${Date.now() - srcStart}ms` +
+      (sourceStale ? ' (STALE — live source fetch failed, served last-good list)' : '')
+  );
+
+  const { items, stats, taskCount } = await assembleItems(feed, sources, baseUrl, {
+    deadline: buildStart + BUILD_BUDGET_MS,
+  });
   await recordServed(feed, items);
+  // The sync server's index rides along on every build, so polling the RSS
+  // feeds keeps it fresh too.
+  await indexForSync(feed, sources, items);
 
   // Final tally. If the function times out, this line never prints — the
   // unmatched `[entry] start` line(s) above pinpoint what was still in flight.
   console.log(
-    `[build] ${feed.key} done in ${Date.now() - buildStart}ms — ${tasks.length} entries ` +
+    `[build] ${feed.key} done in ${Date.now() - buildStart}ms — ${taskCount} entries ` +
       `(L1 ${stats.l1}, L2 ${stats.l2}, rendered ${stats.rendered}, ` +
       `failed ${stats.failed}, neg-skipped ${stats.skipped}, stale-served ${stats.stale}, ` +
       `budgeted ${stats.budgeted})`
@@ -679,6 +880,13 @@ app.get('/', async (req, res) => {
         : eventStore.enabled
           ? 'on — events logged to KV'
           : 'on, but KV is disabled, so events are discarded'
+    }</p>
+    <p><strong>Sync server:</strong> ${
+      !SYNC_ENABLED
+        ? 'off (SYNC=off)'
+        : syncStore.enabled
+          ? `on — in NetNewsWire, add a FreshRSS account with API URL <code>${escapeXml(baseUrlOf(req))}/greader</code>`
+          : 'unavailable: needs KV'
     }</p>
   `);
 });

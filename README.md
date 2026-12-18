@@ -145,6 +145,49 @@ The script only reports while the reader is online; offline reads send
 nothing. NetNewsWire's own "Open in Browser" command bypasses the page, so only
 clicks on links inside the item are seen.
 
+## Syncing with NetNewsWire
+
+offlinerss can also act as the sync server for a NetNewsWire **FreshRSS**
+account (it speaks the subset of the Google Reader API that NetNewsWire uses).
+Compared with subscribing to the RSS feeds:
+
+- **Read and starred state lives on the server.** NetNewsWire queues changes
+  made offline and sends them on its next sync, and they're appended to the
+  reading-signal log as `src: "sync"` events (`read`, `unread`, `star`,
+  `unstar`, with `batch`: how many items were in that request, which helps
+  tell "mark all as read" from individual reads).
+- **The same state on every device** that uses the account.
+- **Each story's content is downloaded once.** NetNewsWire never refetches a
+  synced item, so its comments are as they were at that moment, where the RSS
+  feeds keep updating them. `SYNC_SETTLE_MINUTES` trades freshness for fuller
+  threads. A story only syncs once its renders have finished, and one whose
+  render failed is held back for up to `SYNC_FAILURE_GRACE_MINUTES` for a
+  successful retry, so a temporary failure doesn't become a permanent "couldn't
+  load" page.
+
+It needs KV. State lives under `offlinerss:sync:` (an index of stories by the
+time they became visible, per-story records, and read/starred sets). Stories
+join the index from every feed build, both RSS requests and NetNewsWire
+refreshes (rebuilt at most every `SYNC_REFRESH_MINUTES`), and leave it after
+`SYNC_RETENTION_DAYS`. The feeds are fixed: adding, removing or renaming
+subscriptions and folders from NetNewsWire is refused.
+
+### Setting up NetNewsWire
+
+1. **Settings → Accounts → +** (Mac) or **Settings → Add Account** (iOS), and
+   choose **FreshRSS**.
+2. **Username:** anything (e.g. `offlinerss`).
+   **Password:** `SYNC_PASSWORD`, or `API_SECRET` if that isn't set.
+   **API URL:** `https://<your-deployment>/greader` (the home page shows the
+   exact URL).
+3. Once it has synced, **remove the old `/hn.xml` and `/lobsters.xml`
+   subscriptions** from your On My Mac / On My iPhone account, or you'll see
+   every story twice.
+4. On other devices, add the same account.
+
+The first sync on a cold cache only brings in what renders within
+`SYNC_BUDGET_MS`; the rest arrive over the next few refreshes.
+
 ## Configuration
 
 Set via environment variables (on Vercel, project env vars; locally, `.env` —
@@ -168,6 +211,14 @@ see `.env.example`).
 | `PUBLIC_URL` | _(from request)_ | Base URL items use to reach `/events`; defaults to the request's forwarded protocol and host |
 | `EVENTS_TTL_DAYS` | `365` | How long each day's event list is kept in KV |
 | `ITEM_TTL_DAYS` | `400` | How long each story's first-served record is kept in KV |
+| `SYNC` | _(on)_ | Set `0`/`false`/`off`/`no` to disable the sync server (see [Syncing with NetNewsWire](#syncing-with-netnewswire)) |
+| `SYNC_PASSWORD` | _(= `API_SECRET`)_ | Password for the sync account (any username is accepted) |
+| `SYNC_RETENTION_DAYS` | `30` | How long stories stay in the sync index; older unread ones drop off (NetNewsWire then marks them read) |
+| `SYNC_SETTLE_MINUTES` | `0` | Hold new stories back this long before they sync, so their threads can grow first (NetNewsWire downloads each item once) |
+| `SYNC_REFRESH_MINUTES` | `10` | Minimum time between rebuilds triggered by NetNewsWire refreshes (per server instance) |
+| `SYNC_FAILURE_GRACE_MINUTES` | `120` | How long a story whose render failed is held back, waiting for a successful render, before syncing with the "couldn't load" fallback |
+| `SYNC_BUDGET_MS` | `20000` | Render time budget for sync requests; unfinished stories join on a later refresh |
+| `SYNC_MAX_CONTENT_BYTES` | `8388608` (8MB) | Cap on item HTML per contents response; the rest are sent on the next sync |
 
 ## Running
 
