@@ -205,7 +205,6 @@ test('views on several devices add up; hide/resume add no time of their own', ()
   const r = label([story('s')], evs);
   assert.equal(r.s.activeMs, 90000);
   assert.equal(r.s.views, 2);
-  assert.deepEqual(r.s.devices.sort(), ['ios', 'mac']);
 });
 
 test('reading speed is estimated from stories read to the end', () => {
@@ -281,4 +280,14 @@ test('an event delivered twice (a retried send) counts once', () => {
   const r = label([story('s')], doubled);
   assert.deepEqual(r.s.clicks, { original: 1 });
   assert.equal(r.s.awayMs, 5 * MIN - 2000);
+});
+
+test('one timeline across devices: a click-out on the Mac is bounded by the next open on the phone', () => {
+  const evs = [
+    ...view('s', 'v1', T0, [{ ev: 'click', at: T0 + 2000, kind: 'original', activeMs: 2000 }], MAC),
+    ...view('t', 'v2', T0 + 6 * MIN, [], IOS),
+  ];
+  const r = label([story('s'), story('t')], evs);
+  assert.equal(r.s.awayMs, 6 * MIN - 2000);
+  assert.equal(r.s.awayUnknown, false);
 });

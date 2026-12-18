@@ -187,13 +187,13 @@ each taking its highest-`seq` totals) and its sync events:
 | `negative` | `gave_up` | Opened for 10–45s, under 20% of the article's expected reading time |
 | `negative` | `not_opened` | Not opened within 7 days of becoming available, while you opened at least 3 other stories in that time |
 | `weak_negative` | `dismissed` | Marked read in a sync request of 10+ items with no page view ("mark all as read") |
-| `neutral` | `passed_over` | Only near-instant views followed within 1.5s by another open on the same device (moving through the list) |
+| `neutral` | `passed_over` | Only near-instant views followed within 1.5s by another open (moving through the list) |
 | `neutral` | `reader_away` | Not opened, but you weren't reading that week |
 | `pending` | | Not opened yet and the 7 days aren't up |
 
 Each row also has the measurements: `activeMs`, `awayMs`, `engagedMs`,
 `depth`, `disc`, `articleCollapsed`, `expands`, `collapses`, `clicks` (by
-kind), `bounced`, `views`, `devices`, `timeToOpenMs`, `articleWords`,
+kind), `bounced`, `views`, `timeToOpenMs`, `articleWords`,
 `expectedMs` and `readFraction` (against your reading speed, estimated from
 articles read to the end; 230 wpm until there are 5 of those), sync state, and
 an engagement `bucket` (0–5: skipped, glanced, skimmed, read some, read fully,
