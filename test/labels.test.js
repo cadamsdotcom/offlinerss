@@ -271,3 +271,14 @@ test('compact outcome: a click-out is a strong signal', () => {
   ]));
   assert.deepEqual(r.s.outcome, { opened: true, engagedMs: 5 * MIN, strongSignal: true });
 });
+
+test('an event delivered twice (a retried send) counts once', () => {
+  const evs = view('s', 'v', T0, [
+    { ev: 'click', at: T0 + 2000, kind: 'original', activeMs: 2000 },
+    { ev: 'return', at: T0 + 5 * MIN, awayMs: 5 * MIN - 2000, kind: 'original', activeMs: 2000 },
+  ]);
+  const doubled = [...evs, ...evs.map((e) => ({ ...e, rx: e.rx + 60000 }))];
+  const r = label([story('s')], doubled);
+  assert.deepEqual(r.s.clicks, { original: 1 });
+  assert.equal(r.s.awayMs, 5 * MIN - 2000);
+});

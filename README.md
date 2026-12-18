@@ -124,6 +124,15 @@ sequence number (`seq`), so a lost, duplicated or reordered event loses no
 data: take the highest `seq` per view. With JavaScript off, a `<noscript>`
 image records just the open.
 
+Sends that fail (no connection, or a server error) wait in an in-memory outbox
+and are retried in order, with backoff, immediately on regaining the
+connection, and once more via `sendBeacon` when the item is closed. A queued
+heartbeat is dropped when a newer event is queued, since every event carries
+the totals. The outbox can't outlive the page (NetNewsWire keeps no storage
+for it), so it recovers failures while an item is open, but not reading done
+offline across several items; read and starred state still arrive via sync.
+A retried event can arrive twice, so the labels keep one per view and `seq`.
+
 Events go to `POST /events` (and `GET /events.gif` for the image). Both are
 exempt from `?secret`: each item carries its own key, an HMAC of its guid under
 `API_SECRET`, so the secret never appears in item HTML. The server keeps only

@@ -417,18 +417,30 @@ app.get('/health', (_req, res) => res.type('text/plain').send('ok'));
 // inside feed items, which carry a per-item key instead (checked in
 // cleanEvent). The tracker posts JSON as text/plain via sendBeacon, so the
 // cross-origin request needs no CORS preflight and its response is never read.
+// Resolves true when stored, or when there's no KV to store them in (events
+// are then discarded by design, so a retry wouldn't help).
 async function storeEvents(events) {
+  if (!eventStore.enabled) return true;
   const byDay = new Map();
   for (const ev of events) {
     const day = new Date(ev.rx).toISOString().slice(0, 10);
     if (!byDay.has(day)) byDay.set(day, []);
     byDay.get(day).push(JSON.stringify(ev));
   }
-  await Promise.all([...byDay].map(([day, lines]) => eventStore.rpush(day, lines)));
+  const lengths = await Promise.all([...byDay].map(([day, lines]) => eventStore.rpush(day, lines)));
+  return lengths.every((n) => n > 0);
 }
 const storeEvent = (ev) => storeEvents([ev]);
 
-app.post('/events', express.text({ type: () => true, limit: '8kb' }), async (req, res) => {
+// Readable cross-origin, so the in-item script can tell a stored or rejected
+// event from a server error worth retrying. Set before the body is parsed so
+// it's on every response, including a too-large body. Responses carry no data.
+const eventsCors = (_req, res, next) => {
+  res.set('Access-Control-Allow-Origin', '*');
+  next();
+};
+
+app.post('/events', eventsCors, express.text({ type: () => true, limit: '8kb' }), async (req, res) => {
   if (!tracking.enabled) return res.status(404).end();
   let raw;
   try {
@@ -438,7 +450,8 @@ app.post('/events', express.text({ type: () => true, limit: '8kb' }), async (req
   }
   const ev = tracking.cleanEvent(raw, req.get('user-agent'));
   if (!ev) return res.status(403).end();
-  await storeEvent(ev);
+  // Report a storage failure as a server error so the script retries.
+  if (!(await storeEvent(ev))) return res.status(503).end();
   res.status(204).end();
 });
 
