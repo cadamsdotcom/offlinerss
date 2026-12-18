@@ -100,3 +100,13 @@ test('request carries a prompt cache key, capped at 64 characters', () => {
   assert.equal(r.buildRequest({ model: 'm', history: { examples: [] }, stories: [{ title: 'x' }], cacheKey: 'k'.repeat(100) }).prompt_cache_key.length, 64);
   assert.equal('prompt_cache_key' in r.buildRequest({ model: 'm', history: { examples: [] }, stories: [{ title: 'x' }] }), false);
 });
+
+test('too few recent ratings to rank against: fixed cut-offs, never hidden', () => {
+  assert.deepEqual(r.chooseSymbol(0.85, [0.1, 0.2]), { symbol: '⏫', percentile: null, rankedBy: 'fixed' });
+  assert.equal(r.chooseSymbol(0.5, []).symbol, '➖');
+  assert.equal(r.chooseSymbol(0.05, [0.3]).symbol, '⏬');
+  const recent = Array.from({ length: 20 }, (_, i) => i / 20);
+  const ranked = r.chooseSymbol(0.98, recent);
+  assert.equal(ranked.rankedBy, 'recent');
+  assert.equal(ranked.symbol, '⏫');
+});

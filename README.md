@@ -216,7 +216,11 @@ With `OPENAI_API_KEY` set, each new story gets a rating in its title:
 
 The symbol ranks how likely the story is to be worth your time against your
 last 200 rated stories: ⏫ top 10%, 🔼 next 20%, ➖ middle 40%, 🔽 next 20%,
-⏬ bottom 10%.
+⏬ bottom 10%. Until there are 10 recent ratings to rank against, fixed
+cut-offs on the probability are used instead (⏫ 80%+, 🔼 60%+, ➖ 35%+,
+🔽 15%+, ⏬ below). Every title gets a symbol: ⏸️ means there's no rating to
+show (ratings off, not enough labels yet, the rating call failed, or the story
+is in the holdout).
 
 How it works (`lib/ratings.js`):
 

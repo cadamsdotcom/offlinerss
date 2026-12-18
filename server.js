@@ -967,15 +967,13 @@ async function predictRatingsNow(feed, items, timeoutMs) {
   batch.forEach((item, i) => {
     const probability = results[i];
     if (probability == null) return;
-    const pct = ratings.percentile(probability, distribution);
     const holdout = ratings.inHoldout(item.guid, RATING_HOLDOUT_PERCENT);
     const pred = {
       probability,
-      percentile: Number(pct.toFixed(3)),
-      symbol: ratings.symbolFor(pct),
-      // Too few ratings to rank against yet, or held out to measure the
-      // symbols' effect: predicted and stored, but not shown.
-      shown: !holdout && distribution.length >= 10,
+      ...ratings.chooseSymbol(probability, distribution),
+      // Held out to measure the symbols' effect: predicted and stored, but
+      // not shown.
+      shown: !holdout,
       holdout,
       model: response.model || RATING_MODEL,
       historySize: history.size,
@@ -999,10 +997,26 @@ async function predictRatingsNow(feed, items, timeoutMs) {
 }
 
 // Attach ratings to items: the stored one, or a new prediction when `predict`
-// and there's time before `deadline`. A shown rating prefixes the title; the
+// and there's time before `deadline`. The symbol prefixes the title; the
 // stored title is never changed.
 async function rateItems(feed, items, { predict = true, deadline = Date.now() + RATING_TIMEOUT_MS } = {}) {
-  if (!RATINGS_ENABLED || !syncKv.enabled || !items.length) return;
+  if (RATINGS_ENABLED && syncKv.enabled && items.length) await lookUpOrPredict(feed, items, predict, deadline);
+  // Every title gets a symbol: the rating's, or ⏸️ when there's none to show
+  // (ratings off, not enough labels yet, the call failed, or held out).
+  for (const item of items) {
+    if (item.displayTitle) continue;
+    const pred = RATINGS_ENABLED ? predCache.get(item.guid) : null;
+    let symbol = null;
+    if (pred && !pred.holdout) {
+      // Ratings stored before the fixed cut-offs existed could be marked not
+      // shown only for lack of recent ratings to rank against; show those now.
+      symbol = pred.shown ? pred.symbol : pred.probability != null ? ratings.symbolForProbability(pred.probability) : null;
+    }
+    item.displayTitle = `${symbol || ratings.NO_RATING} ${item.title}`;
+  }
+}
+
+async function lookUpOrPredict(feed, items, predict, deadline) {
   try {
     const unknown = items.filter((i) => !predCache.get(i.guid));
     for (let i = 0; i < unknown.length; i += 200) {
@@ -1019,11 +1033,6 @@ async function rateItems(feed, items, { predict = true, deadline = Date.now() + 
     }
   } catch (err) {
     await debugLog('rating', 'error', `${feed.key}: ${err.message}`);
-  }
-  for (const item of items) {
-    const pred = predCache.get(item.guid);
-    if (!pred || !pred.shown || item.displayTitle) continue;
-    item.displayTitle = `${pred.symbol} ${item.title}`;
   }
 }
 
