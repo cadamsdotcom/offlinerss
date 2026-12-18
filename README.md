@@ -191,6 +191,19 @@ an engagement `bucket` (0–5: skipped, glanced, skimmed, read some, read fully,
 deep, on `engagedMs`; null when the time isn't known). Page-view times come
 from the device's clock and sync times from the server's.
 
+For training and prediction, each row also has a compact `outcome` that keeps
+the rules' exclusions:
+
+| Field | Values |
+|---|---|
+| `opened` | `true`, `false` (not opened in 7 days while reading other stories, or dismissed in bulk), or `null` when the story says nothing about interest (pending, reader away, only passed over in the list) |
+| `engagedMs` | Engaged time when opened; `0` when not opened; `null` when the time isn't meaningful or known (read offline, starred without a page view, no JavaScript, or a bounce, which is about the site rather than the story) |
+| `strongSignal` | `true` if starred, kept unread, clicked out, or a thread was expanded |
+
+The other fields are outcomes too: they describe what happened after you saw
+a story, so they're for auditing and tuning the rules, not inputs for
+predicting a new story.
+
 ## Syncing with NetNewsWire
 
 offlinerss can also act as the sync server for a NetNewsWire **FreshRSS**

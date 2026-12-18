@@ -228,3 +228,46 @@ test('an open recorded only by the no-JavaScript image -> weak positive, no buck
   assert.deepEqual(r.s.reasons, ['opened_no_js']);
   assert.equal(r.s.bucket, null);
 });
+
+test('compact outcome keeps the exclusions', () => {
+  const evs = [
+    ...busyWeek(),
+    // read for 6 minutes
+    ...view('read', 'v1', T0 + 2 * DAY, [{ ev: 'leave', at: T0 + 2 * DAY + 6 * MIN, activeMs: 6 * MIN }]),
+    // bounced off a paywall
+    ...view('bounce', 'v2', T0 + 3 * DAY, [
+      { ev: 'click', at: T0 + 3 * DAY + 2000, kind: 'original', activeMs: 2000 },
+      { ev: 'return', at: T0 + 3 * DAY + 5000, awayMs: 3000, kind: 'original', activeMs: 2000 },
+    ]),
+    // glanced
+    ...view('glance', 'v3', T0 + 4 * DAY, [{ ev: 'leave', at: T0 + 4 * DAY + 3000, activeMs: 3000 }]),
+    sync('offline', 'read', T0 + 2 * DAY, 1),
+    sync('bulk', 'read', T0 + 2 * DAY, 30),
+    sync('star', 'star', T0 + 2 * DAY),
+  ];
+  const r = label(['read', 'bounce', 'glance', 'offline', 'bulk', 'star', 'skipped'].map((g) => story(g)), evs);
+  assert.deepEqual(r.read.outcome, { opened: true, engagedMs: 6 * MIN, strongSignal: false });
+  assert.deepEqual(r.bounce.outcome, { opened: true, engagedMs: null, strongSignal: false });
+  assert.deepEqual(r.glance.outcome, { opened: true, engagedMs: 3000, strongSignal: false });
+  assert.deepEqual(r.offline.outcome, { opened: true, engagedMs: null, strongSignal: false });
+  assert.deepEqual(r.bulk.outcome, { opened: false, engagedMs: 0, strongSignal: false });
+  assert.deepEqual(r.star.outcome, { opened: true, engagedMs: null, strongSignal: true });
+  assert.deepEqual(r.skipped.outcome, { opened: false, engagedMs: 0, strongSignal: false });
+});
+
+test('compact outcome: away, pending and passed over say nothing', () => {
+  const away = label([story('s')], []);
+  assert.deepEqual(away.s.outcome, { opened: null, engagedMs: null, strongSignal: false });
+  const pending = label([story('s')], busyWeek(), T0 + 2 * DAY);
+  assert.deepEqual(pending.s.outcome, { opened: null, engagedMs: null, strongSignal: false });
+  const passed = label([story('a'), story('b')], [...view('a', 'va', T0, [], MAC), ...view('b', 'vb', T0 + 300, [], MAC)]);
+  assert.equal(passed.a.outcome.opened, null);
+});
+
+test('compact outcome: a click-out is a strong signal', () => {
+  const r = label([story('s')], view('s', 'v', T0, [
+    { ev: 'click', at: T0 + 5000, kind: 'thread', activeMs: 5000 },
+    { ev: 'return', at: T0 + 5 * MIN, awayMs: 5 * MIN - 5000, kind: 'thread', activeMs: 5000 },
+  ]));
+  assert.deepEqual(r.s.outcome, { opened: true, engagedMs: 5 * MIN, strongSignal: true });
+});
