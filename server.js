@@ -12,6 +12,7 @@ const { createReaderApi } = require('./lib/readerapi');
 const { createLabelData } = require('./lib/labeldata');
 const { labelStories } = require('./lib/labels');
 const ratings = require('./lib/ratings');
+const { renderDebugPage } = require('./lib/debugpage');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -206,6 +207,27 @@ const SYNC_FAILURE_GRACE_MS = minutes('SYNC_FAILURE_GRACE_MINUTES', 120);
 const SYNC_BUDGET_MS = parseInt(process.env.SYNC_BUDGET_MS || '20000', 10);
 const SYNC_MAX_CONTENT_BYTES = parseInt(process.env.SYNC_MAX_CONTENT_BYTES || String(8 * 1024 * 1024), 10);
 const syncKv = createKvStore();
+
+// Activity log for the /debug page: notable sync, rating and export events,
+// kept in KV (last DEBUG_LOG_MAX entries, 14 days) so every server instance's
+// activity is visible, not just the one serving the page. Also printed.
+const DEBUG_LOG_KEY = 'offlinerss:debug:log';
+const DEBUG_LOG_MAX = 300;
+const INSTANCE_ID = Math.random().toString(36).slice(2, 8);
+async function debugLog(area, level, msg) {
+  (level === 'error' ? console.error : console.log)(`[${area}] ${msg}`);
+  if (!syncKv.enabled) return;
+  try {
+    const entry = JSON.stringify({ t: Date.now(), area, level, msg, inst: INSTANCE_ID });
+    await syncKv.pipeline([
+      ['LPUSH', DEBUG_LOG_KEY, entry],
+      ['LTRIM', DEBUG_LOG_KEY, '0', String(DEBUG_LOG_MAX - 1)],
+      ['EXPIRE', DEBUG_LOG_KEY, String(14 * 24 * 60 * 60)],
+    ]);
+  } catch {
+    // Logging must never break the request.
+  }
+}
 const syncStore = createSyncStore({ kv: syncKv, recordTtlMs: SYNC_RETENTION_MS + 7 * DAY_MS });
 if (!SYNC_ENABLED) syncStore.enabled = false;
 // Guids already in the index (skip re-adding), and when this instance first
@@ -252,9 +274,9 @@ async function indexForSync(feed, sources, items) {
   try {
     const added = await syncStore.add(entries);
     for (const e of entries) syncIndexed.set(e.record.guid, true);
-    if (added) console.log(`[sync] ${feed.key}: indexed ${added} new item(s)`);
+    if (added) await debugLog('sync', 'info', `${feed.key}: indexed ${added} new item(s)`);
   } catch (err) {
-    console.error(`[sync] ${feed.key}: indexing failed: ${err.message}`);
+    await debugLog('sync', 'error', `${feed.key}: indexing failed: ${err.message}`);
   }
 }
 
@@ -274,12 +296,14 @@ async function syncRefresh(baseUrl) {
         await recordServed(feed, items);
         await rateItems(feed, items, { deadline: start + SYNC_BUDGET_MS + RATING_TIMEOUT_MS });
         await indexForSync(feed, sources, items);
-        console.log(
-          `[sync] ${feed.key} refreshed in ${Date.now() - start}ms (rendered ${stats.rendered}, ` +
+        await debugLog(
+          'sync',
+          stats.failed || stats.budgeted ? 'warn' : 'info',
+          `${feed.key} refreshed in ${Date.now() - start}ms (rendered ${stats.rendered}, ` +
             `failed ${stats.failed}, budgeted ${stats.budgeted})`
         );
       } catch (err) {
-        console.error(`[sync] ${feed.key} refresh failed: ${err.message}`);
+        await debugLog('sync', 'error', `${feed.key} refresh failed: ${err.message}`);
       }
     })
   );
@@ -287,9 +311,9 @@ async function syncRefresh(baseUrl) {
     syncLastPrune = start;
     try {
       const n = await syncStore.prune(start - SYNC_RETENTION_MS, Object.keys(FEEDS));
-      if (n) console.log(`[sync] pruned ${n} item(s) older than ${SYNC_RETENTION_MS / DAY_MS} days`);
+      if (n) await debugLog('sync', 'info', `pruned ${n} item(s) older than ${SYNC_RETENTION_MS / DAY_MS} days`);
     } catch (err) {
-      console.error(`[sync] prune failed: ${err.message}`);
+      await debugLog('sync', 'error', `prune failed: ${err.message}`);
     }
   }
 }
@@ -448,6 +472,7 @@ app.use(
     contentsFor: syncContentsFor,
     logSyncEvents,
     maxContentBytes: SYNC_MAX_CONTENT_BYTES,
+    log: debugLog,
     unavailableMessage: SYNC_ENABLED
       ? 'Sync needs the KV store (KV_REST_API_URL / KV_REST_API_TOKEN).'
       : 'Sync is turned off (SYNC=off).',
@@ -861,8 +886,8 @@ const predCache = new BoundedCache({ maxEntries: 4000, ttlMs: DAY_MS });
 let historyMem = null;
 let lastRatingNote = '';
 
-function noteRating(msg) {
-  if (msg !== lastRatingNote) console.log(`[rating] ${msg}`);
+async function noteRating(msg) {
+  if (msg !== lastRatingNote) await debugLog('rating', 'info', msg);
   lastRatingNote = msg;
 }
 
@@ -913,7 +938,7 @@ function predictRatings(feed, items, timeoutMs) {
 async function predictRatingsNow(feed, items, timeoutMs) {
   const history = await getRatingHistory();
   if (!history.ready) {
-    noteRating(
+    await noteRating(
       `waiting for labels: ${history.size}/${RATING_MIN_LABELS} usable stories ` +
         `(${history.opened} opened, ${history.notOpened} not)`
     );
@@ -965,8 +990,10 @@ async function predictRatingsNow(feed, items, timeoutMs) {
     await syncKv.pipeline(writes);
   }
   const u = response.usage || {};
-  console.log(
-    `[rating] ${feed.key}: rated ${results.filter((p) => p != null).length}/${batch.length} in ${Date.now() - t0}ms ` +
+  await debugLog(
+    'rating',
+    'info',
+    `${feed.key}: rated ${results.filter((p) => p != null).length}/${batch.length} in ${Date.now() - t0}ms ` +
       `(history ${history.size}, input tokens ${u.input_tokens ?? '?'}, cached ${u.input_tokens_details?.cached_tokens ?? '?'})`
   );
 }
@@ -991,7 +1018,7 @@ async function rateItems(feed, items, { predict = true, deadline = Date.now() + 
       await predictRatings(feed, missing, Math.min(RATING_TIMEOUT_MS, timeLeft - 1000));
     }
   } catch (err) {
-    console.error(`[rating] ${feed.key}: ${err.message}`);
+    await debugLog('rating', 'error', `${feed.key}: ${err.message}`);
   }
   for (const item of items) {
     const pred = predCache.get(item.guid);
@@ -1019,7 +1046,7 @@ app.get('/export/labels.jsonl', async (req, res) => {
     res.set({ 'X-Reader-Wpm': String(wpm), 'X-Reader-Wpm-Samples': String(wpmSamples), 'X-Story-Count': String(rows.length) });
     res.type('application/x-ndjson').send(rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''));
   } catch (err) {
-    console.error(`[export] labels failed: ${err.message}`);
+    await debugLog('export', 'error', `labels failed: ${err.message}`);
     res.status(500).type('text/plain').send('Export failed: ' + err.message);
   }
 });
@@ -1036,8 +1063,139 @@ app.get('/export/events.jsonl', async (req, res) => {
     const lines = await labelData.loadEventLines(from, to);
     res.type('application/x-ndjson').send(lines.join('\n') + (lines.length ? '\n' : ''));
   } catch (err) {
-    console.error(`[export] events failed: ${err.message}`);
+    await debugLog('export', 'error', `events failed: ${err.message}`);
     res.status(500).type('text/plain').send('Export failed: ' + err.message);
+  }
+});
+
+// Debugging (see README "Debugging"). /debug shows status, the activity log,
+// the latest events and recent stories with their ratings and labels;
+// &guid=<guid> adds one story's events, label and prediction; &format=json
+// returns the same data. /debug/rating-request.json shows the request the
+// rating model would get for the newest stories, without sending it.
+app.get('/debug', async (req, res) => {
+  if (!syncKv.enabled) return res.status(503).type('text/plain').send('Debugging needs the KV store.');
+  try {
+    const now = Date.now();
+    const days = Math.min(Math.max(parseFloat(req.query.days) || 3, 0.1), 60);
+    const since = now - days * DAY_MS;
+    const guid = typeof req.query.guid === 'string' ? req.query.guid : null;
+    const [kv, stories, events, logRaw, counts, history] = await Promise.all([
+      kvStatus(),
+      labelData.loadStories(since),
+      labelData.loadEvents(since - DAY_MS, now),
+      syncKv.command(['LRANGE', DEBUG_LOG_KEY, '0', '99']),
+      syncKv.pipeline([
+        ['ZCARD', 'offlinerss:sync:index'],
+        ['SCARD', 'offlinerss:sync:read'],
+        ['SCARD', 'offlinerss:sync:starred'],
+        ['LLEN', RECENT_KEY],
+      ]),
+      getRatingHistory().catch(() => null),
+    ]);
+    const { rows, wpm, wpmSamples } = labelStories(stories, events, { now });
+    rows.sort((a, b) => b.availableAt - a.availableAt);
+    const titles = new Map(rows.map((r) => [r.guid, r.title]));
+    const latest = [...events]
+      .sort((a, b) => b.rx - a.rx)
+      .slice(0, 60)
+      .map((e) => ({ ...e, title: titles.get(e.g) }));
+
+    let detail = null;
+    if (guid) {
+      const id = itemIdFor(guid);
+      const [recRaw, flags, predRaw] = await syncKv.pipeline([
+        ['GET', `offlinerss:sync:rec:${id}`],
+        ['SMISMEMBER', 'offlinerss:sync:read', id],
+        ['GET', PRED_KEY(guid)],
+      ]).catch(() => [null, null, null]);
+      const parse = (x) => {
+        try {
+          return x ? JSON.parse(x) : null;
+        } catch {
+          return null;
+        }
+      };
+      const starred = await syncKv.command(['SISMEMBER', 'offlinerss:sync:starred', id]).catch(() => 0);
+      detail = {
+        guid,
+        row: rows.find((r) => r.guid === guid) || null,
+        events: events.filter((e) => e.g === guid).sort((a, b) => b.rx - a.rx),
+        syncRec: parse(recRaw),
+        syncState: { read: Boolean(flags && Number(flags[0])), starred: Boolean(Number(starred)) },
+        prediction: parse(predRaw),
+      };
+    }
+
+    const data = {
+      secret: req.query.secret,
+      now,
+      days,
+      instance: INSTANCE_ID,
+      refresh: Math.min(Math.max(parseInt(req.query.refresh, 10) || 0, 0), 600),
+      kv,
+      tracking: tracking.enabled,
+      sync: {
+        enabled: syncStore.enabled,
+        indexed: Number(counts[0]) || 0,
+        read: Number(counts[1]) || 0,
+        starred: Number(counts[2]) || 0,
+      },
+      ratings: {
+        enabled: RATINGS_ENABLED,
+        model: RATING_MODEL,
+        minLabels: RATING_MIN_LABELS,
+        reason: process.env.OPENAI_API_KEY ? 'off (RATINGS=off)' : 'off (no OPENAI_API_KEY)',
+      },
+      history: history && { at: history.at, ready: history.ready, size: history.size, opened: history.opened, notOpened: history.notOpened },
+      recentRatings: Number(counts[3]) || 0,
+      wpm,
+      wpmSamples,
+      log: (logRaw || []).map((x) => {
+        try {
+          return JSON.parse(x);
+        } catch {
+          return { msg: x };
+        }
+      }),
+      events: latest,
+      stories: rows.slice(0, 150),
+      detail,
+    };
+    if (req.query.format === 'json') {
+      const { secret, ...rest } = data;
+      return res.json(rest);
+    }
+    res.set('Cache-Control', 'no-store').type('html').send(renderDebugPage(data));
+  } catch (err) {
+    await debugLog('debug', 'error', `debug page failed: ${err.message}`);
+    res.status(500).type('text/plain').send('Debug page failed: ' + err.message);
+  }
+});
+
+app.get('/debug/rating-request.json', async (req, res) => {
+  if (!syncKv.enabled) return res.status(503).type('text/plain').send('Needs the KV store.');
+  try {
+    const n = Math.min(Math.max(parseInt(req.query.n, 10) || 5, 1), 50);
+    const now = Date.now();
+    const [history, stories] = await Promise.all([getRatingHistory(), labelData.loadStories(now - 3 * DAY_MS)]);
+    const newest = stories.sort((a, b) => b.availableAt - a.availableAt).slice(0, n);
+    const request = ratings.buildRequest({
+      model: RATING_MODEL,
+      history,
+      stories: newest,
+      cacheKey: `offlinerss-history-${history.at}`,
+    });
+    res.json({
+      note: 'Not sent. This is the request the rating model would get for the newest stories.',
+      historyReady: history.ready,
+      historySize: history.size,
+      requestBytes: Buffer.byteLength(JSON.stringify(request)),
+      roughInputTokens: Math.round(Buffer.byteLength(JSON.stringify(request.input)) / 4),
+      request,
+    });
+  } catch (err) {
+    res.status(500).type('text/plain').send('Failed: ' + err.message);
   }
 });
 
@@ -1092,6 +1250,7 @@ app.get('/', async (req, res) => {
         )
         .join('')}
     </ul>
+    <p><a href="/debug?secret=${encodeURIComponent(s)}">Debugging →</a></p>
     <p><strong>Persistent cache (KV):</strong> ${escapeXml(kv)}</p>
     <p><strong>Reading signals:</strong> ${
       !tracking.enabled

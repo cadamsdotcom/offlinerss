@@ -246,6 +246,26 @@ How it works (`lib/ratings.js`):
   title they first downloaded with (NetNewsWire doesn't refetch), so a story
   first seen before its rating existed stays unrated there.
 
+## Debugging
+
+`/debug?secret=…` (linked from the home page) shows:
+
+- **Status:** KV, reading signals, the sync server's counts (indexed, read,
+  starred), whether ratings are on, the rating history's readiness, and the
+  estimated reading speed.
+- **Activity log:** sync refreshes, status changes and contents sent to
+  NetNewsWire, rating calls (with input and cached tokens), and errors, from
+  every server instance (kept in KV: last 300 entries, 14 days).
+- **Latest events** as they arrive (use *Auto-refresh* while reading a story).
+- **Stories** from the last few days (`&days=`) with their rating
+  (symbol, probability, rank, held out or not) and what the labels made of
+  them. Click one for its full event trail, sync state, prediction and label
+  row (`&guid=`).
+
+`&format=json` returns the same data. `/debug/rating-request.json` shows the
+exact request the rating model would get for the newest stories (`&n=`), with
+its size, without sending it.
+
 ## Syncing with NetNewsWire
 
 offlinerss can also act as the sync server for a NetNewsWire **FreshRSS**
