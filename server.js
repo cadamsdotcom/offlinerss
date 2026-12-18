@@ -11,6 +11,7 @@ const { createSyncStore, itemIdFor } = require('./lib/syncstore');
 const { createReaderApi } = require('./lib/readerapi');
 const { createLabelData } = require('./lib/labeldata');
 const { labelStories } = require('./lib/labels');
+const ratings = require('./lib/ratings');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -271,6 +272,7 @@ async function syncRefresh(baseUrl) {
           deadline: start + SYNC_BUDGET_MS,
         });
         await recordServed(feed, items);
+        await rateItems(feed, items, { deadline: start + SYNC_BUDGET_MS + RATING_TIMEOUT_MS });
         await indexForSync(feed, sources, items);
         console.log(
           `[sync] ${feed.key} refreshed in ${Date.now() - start}ms (rendered ${stats.rendered}, ` +
@@ -306,7 +308,9 @@ async function syncContentsFor(records, baseUrl) {
   await Promise.all(
     [...byFeed].map(async ([key, sources]) => {
       const { items } = await assembleItems(FEEDS[key], sources, baseUrl, { deadline });
-      for (const item of items) if (!item.budgeted) ready.set(item.guid, item);
+      const done = items.filter((item) => !item.budgeted);
+      await rateItems(FEEDS[key], done);
+      for (const item of done) ready.set(item.guid, item);
     })
   );
   return ready;
@@ -616,7 +620,7 @@ function buildRss(feed, items, selfUrl) {
 
   for (const item of items) {
     parts.push('<item>');
-    parts.push(`<title>${escapeXml(item.title)}</title>`);
+    parts.push(`<title>${escapeXml(item.displayTitle || item.title)}</title>`);
     if (item.link) parts.push(`<link>${escapeXml(item.link)}</link>`);
     parts.push(`<guid isPermaLink="false">${escapeXml(item.guid)}</guid>`);
     if (item.pubDate) parts.push(`<pubDate>${rfc822(item.pubDate)}</pubDate>`);
@@ -779,9 +783,7 @@ async function assembleItems(feed, sources, baseUrl, { deadline }) {
   for (const item of items) {
     if (item.parts) {
       item.hasArticle = true;
-      if (item.articleRendered && !recordedItems.get(item.guid)) {
-        item.articleWords = countWords(item.parts.article);
-      }
+      if (item.articleRendered) item.articleWords = countWords(item.parts.article);
       const marker = item.parts.comments && tracking.enabled ? '<div id="ort-disc"></div>' : '';
       item.contentHtml = [item.parts.article, marker, item.parts.comments].filter(Boolean).join('');
       delete item.parts;
@@ -808,6 +810,7 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
     deadline: buildStart + BUILD_BUDGET_MS,
   });
   await recordServed(feed, items);
+  await rateItems(feed, items, { deadline: buildStart + MAX_DURATION_MS - 4000 });
   // The sync server's index rides along on every build, so polling the RSS
   // feeds keeps it fresh too.
   await indexForSync(feed, sources, items);
@@ -832,6 +835,174 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
 // /export/events.jsonl?from=YYYY-MM-DD&to=YYYY-MM-DD  the raw event log for
 //   those UTC days (default: the last 7), for keeping a durable copy.
 const labelData = createLabelData({ kv: syncKv });
+// Interest ratings (see README "Interest ratings" and lib/ratings.js). On
+// when OPENAI_API_KEY is set. New stories are rated once, in the build that
+// first sees them, against a history rebuilt from the labels at most every
+// RATING_HISTORY_REFRESH_HOURS (shared between instances via KV). Nothing is
+// shown until the history has RATING_MIN_LABELS usable stories.
+const RATINGS_ENABLED = Boolean(process.env.OPENAI_API_KEY) && !/^(0|off|false|no)$/i.test(process.env.RATINGS || '');
+const intEnv = (name, dflt) => parseInt(process.env[name] || String(dflt), 10);
+const RATING_MODEL = process.env.RATING_MODEL || 'gpt-6-luna';
+const RATING_API_URL = process.env.RATING_API_URL || 'https://api.openai.com/v1/decisions';
+const RATING_MIN_LABELS = intEnv('RATING_MIN_LABELS', 30);
+const RATING_HISTORY_MAX = intEnv('RATING_HISTORY_MAX', 200);
+const RATING_HISTORY_DAYS = intEnv('RATING_HISTORY_DAYS', 60);
+const RATING_HISTORY_REFRESH_MS = intEnv('RATING_HISTORY_REFRESH_HOURS', 6) * 60 * 60 * 1000;
+const RATING_HOLDOUT_PERCENT = intEnv('RATING_HOLDOUT_PERCENT', 10);
+const RATING_TIMEOUT_MS = intEnv('RATING_TIMEOUT_MS', 15000);
+const RATING_RECENT_MAX = 200;
+const predStore = createKvStore({ keyPrefix: 'offlinerss:pred:', ttlMs: ITEM_TTL_MS });
+const PRED_KEY = (guid) => `offlinerss:pred:${guid}`;
+const RECENT_KEY = 'offlinerss:pred:_recent';
+const predCache = new BoundedCache({ maxEntries: 4000, ttlMs: DAY_MS });
+let historyMem = null;
+let lastRatingNote = '';
+
+function noteRating(msg) {
+  if (msg !== lastRatingNote) console.log(`[rating] ${msg}`);
+  lastRatingNote = msg;
+}
+
+async function getRatingHistory() {
+  const now = Date.now();
+  if (historyMem && now - historyMem.at < RATING_HISTORY_REFRESH_MS) return historyMem;
+  try {
+    const cached = JSON.parse((await predStore.get('_history')) || 'null');
+    if (cached && now - cached.at < RATING_HISTORY_REFRESH_MS) return (historyMem = cached);
+  } catch {
+    // Rebuild below.
+  }
+  const since = now - RATING_HISTORY_DAYS * DAY_MS;
+  const [stories, events] = await Promise.all([labelData.loadStories(since), labelData.loadEvents(since - DAY_MS, now)]);
+  const { rows } = labelStories(stories, events, { now });
+  historyMem = {
+    at: now,
+    ...ratings.buildHistory(rows, { maxRows: RATING_HISTORY_MAX, minLabels: RATING_MIN_LABELS }),
+  };
+  await predStore.set('_history', JSON.stringify(historyMem), RATING_HISTORY_REFRESH_MS);
+  return historyMem;
+}
+
+const storyForRating = (feed, item) => ({
+  title: item.title,
+  feed: feed.key,
+  link: item.link,
+  selfPost: !item.hasArticle,
+  articleWords: item.articleWords ?? null,
+  description: item.origDescription,
+});
+
+// Ask the Decisions API about stories with no rating yet, and store the
+// answers. Each rating is ranked against the last RATING_RECENT_MAX ratings.
+// Calls on an instance run one at a time: the feeds are rebuilt in parallel,
+// and two simultaneous calls would each pay full price for the shared prefix,
+// where back to back the second reads it from the prompt cache.
+let ratingChain = Promise.resolve();
+function predictRatings(feed, items, timeoutMs) {
+  const queuedAt = Date.now();
+  const run = ratingChain.then(() =>
+    predictRatingsNow(feed, items, Math.max(1000, timeoutMs - (Date.now() - queuedAt)))
+  );
+  ratingChain = run.catch(() => {});
+  return run;
+}
+
+async function predictRatingsNow(feed, items, timeoutMs) {
+  const history = await getRatingHistory();
+  if (!history.ready) {
+    noteRating(
+      `waiting for labels: ${history.size}/${RATING_MIN_LABELS} usable stories ` +
+        `(${history.opened} opened, ${history.notOpened} not)`
+    );
+    return;
+  }
+  const batch = items.slice(0, 150);
+  const request = ratings.buildRequest({
+    model: RATING_MODEL,
+    history,
+    stories: batch.map((item) => storyForRating(feed, item)),
+    cacheKey: `offlinerss-history-${history.at}`,
+  });
+  const t0 = Date.now();
+  const response = await ratings.callDecisions({
+    url: RATING_API_URL,
+    apiKey: process.env.OPENAI_API_KEY,
+    request,
+    timeoutMs,
+  });
+  const byName = new Map((response.answers || []).map((a) => [a.name, a]));
+  const results = batch.map((item, i) => ratings.interpret(byName.get(`s${i}`), history.typicalMs));
+  const recent = ((await syncKv.command(['LRANGE', RECENT_KEY, '0', String(RATING_RECENT_MAX - 1)])) || []).map(Number);
+  const distribution = [...recent, ...results.filter(Boolean).map((r) => r.expectedMs)];
+  const now = Date.now();
+  const writes = [];
+  batch.forEach((item, i) => {
+    const r = results[i];
+    if (!r) return;
+    const pct = ratings.percentile(r.expectedMs, distribution);
+    const sym = ratings.symbolFor(pct);
+    const holdout = ratings.inHoldout(item.guid, RATING_HOLDOUT_PERCENT);
+    const pred = {
+      ...r,
+      percentile: Number(pct.toFixed(3)),
+      symbol: sym.symbol,
+      symbolText: sym.text,
+      // Too few ratings to rank against yet, or held out to measure the
+      // symbols' effect: predicted and stored, but not shown.
+      shown: !holdout && distribution.length >= 10,
+      holdout,
+      model: response.model || RATING_MODEL,
+      historySize: history.size,
+      at: now,
+    };
+    predCache.set(item.guid, pred);
+    writes.push(['SET', PRED_KEY(item.guid), JSON.stringify(pred), 'NX', 'EX', String(Math.round(ITEM_TTL_MS / 1000))]);
+    writes.push(['LPUSH', RECENT_KEY, String(r.expectedMs)]);
+  });
+  if (writes.length) {
+    writes.push(['LTRIM', RECENT_KEY, '0', String(RATING_RECENT_MAX - 1)]);
+    await syncKv.pipeline(writes);
+  }
+  const u = response.usage || {};
+  console.log(
+    `[rating] ${feed.key}: rated ${results.filter(Boolean).length}/${batch.length} in ${Date.now() - t0}ms ` +
+      `(history ${history.size}, input tokens ${u.input_tokens ?? '?'}, cached ${u.input_tokens_details?.cached_tokens ?? '?'})`
+  );
+}
+
+// Attach ratings to items: the stored one, or a new prediction when `predict`
+// and there's time before `deadline`. A shown rating prefixes the title (and
+// adds a line at the top of the item); the stored title is never changed.
+async function rateItems(feed, items, { predict = true, deadline = Date.now() + RATING_TIMEOUT_MS } = {}) {
+  if (!RATINGS_ENABLED || !syncKv.enabled || !items.length) return;
+  try {
+    const unknown = items.filter((i) => !predCache.get(i.guid));
+    for (let i = 0; i < unknown.length; i += 200) {
+      const batch = unknown.slice(i, i + 200);
+      const values = await syncKv.command(['MGET', ...batch.map((it) => PRED_KEY(it.guid))]);
+      batch.forEach((it, j) => {
+        if (values && values[j]) predCache.set(it.guid, JSON.parse(values[j]));
+      });
+    }
+    const missing = items.filter((i) => !predCache.get(i.guid));
+    const timeLeft = deadline - Date.now();
+    if (predict && missing.length && timeLeft > 3000) {
+      await predictRatings(feed, missing, Math.min(RATING_TIMEOUT_MS, timeLeft - 1000));
+    }
+  } catch (err) {
+    console.error(`[rating] ${feed.key}: ${err.message}`);
+  }
+  for (const item of items) {
+    const pred = predCache.get(item.guid);
+    if (!pred || !pred.shown || item.displayTitle) continue;
+    const minutes = ratings.formatDuration(pred.ifOpenedMs);
+    item.displayTitle = `${pred.symbol} ${minutes} · ${item.title}`;
+    item.contentHtml =
+      `<p style="font-size:12px;color:#888;margin:0 0 10px 0;">${pred.symbol} ${escapeXml(pred.symbolText)} · ` +
+      `about ${minutes} if you open it</p>` + (item.contentHtml || '');
+  }
+}
+
 const isDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && Number.isFinite(Date.parse(s));
 
 app.get('/export/labels.jsonl', async (req, res) => {
@@ -931,6 +1102,15 @@ app.get('/', async (req, res) => {
         : eventStore.enabled
           ? 'on — events logged to KV'
           : 'on, but KV is disabled, so events are discarded'
+    }</p>
+    <p><strong>Interest ratings:</strong> ${
+      !RATINGS_ENABLED
+        ? process.env.OPENAI_API_KEY ? 'off (RATINGS=off)' : 'off (no OPENAI_API_KEY)'
+        : historyMem
+          ? historyMem.ready
+            ? `on — history of ${historyMem.size} labelled stories`
+            : `waiting for labels (${historyMem.size}/${RATING_MIN_LABELS} usable stories so far)`
+          : 'on (history not loaded yet on this instance)'
     }</p>
     <p><strong>Sync server:</strong> ${
       !SYNC_ENABLED

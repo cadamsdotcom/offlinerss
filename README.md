@@ -204,6 +204,48 @@ The other fields are outcomes too: they describe what happened after you saw
 a story, so they're for auditing and tuning the rules, not inputs for
 predicting a new story.
 
+## Interest ratings
+
+With `OPENAI_API_KEY` set, each new story gets a rating in its title:
+
+```
+⏫ 6m · The hidden cost of SQLite's WAL mode
+➖ 2m · Show HN: A tiny Forth for microcontrollers
+⏬ 1m · Company X raises Series B
+```
+
+and a line at the top of the item ("⏫ top 10% for you · about 6m if you open
+it"). The symbol ranks the story's expected engagement against your last 200
+rated stories: ⏫ top 10%, 🔼 next 20%, ➖ middle 40%, 🔽 next 20%, ⏬ bottom
+10%. The minutes are the expected time if you open it.
+
+How it works (`lib/ratings.js`):
+
+- **History.** Your labelled stories from the last `RATING_HISTORY_DAYS`
+  (those whose outcome says something about interest), newest first, up to
+  `RATING_HISTORY_MAX`. Each is described by what was known before reading
+  (title, site, length, and points and comments for HN) plus what you did
+  ("opened, engaged 200s (read some)", "not opened", "starred, opened comment
+  threads"...). Rebuilt at most every `RATING_HISTORY_REFRESH_HOURS` and shared
+  between instances through KV. Nothing is shown until it has
+  `RATING_MIN_LABELS` usable stories, with at least 5 opened and 5 not.
+- **Prediction.** One [Decisions API](https://developers.openai.com/api/docs/guides/decisions)
+  request per feed build with new stories: the history as JSON, and one
+  score question per story over the six engagement buckets. The answer's
+  probabilities are turned into time with your own typical time in each
+  bucket. Each story is rated once, when first seen; ratings are stored
+  (`offlinerss:pred:<guid>`) and included in the labels export as
+  `prediction`, for checking them against what happened.
+- **Prompt caching.** Everything before the questions is identical until the
+  history is rebuilt, and is sent with a `prompt_cache_key` for that history
+  version, so repeat calls read it from OpenAI's prompt cache. An instance makes
+  its rating calls one at a time, so the second feed's call can use the cache
+  the first one wrote. The log line for each call shows cached input tokens.
+- **Holdout.** `RATING_HOLDOUT_PERCENT` of stories are rated but not shown, so
+  the symbols' effect on what you read can be measured. Synced stories keep the
+  title they first downloaded with (NetNewsWire doesn't refetch), so a story
+  first seen before its rating existed stays unrated there.
+
 ## Syncing with NetNewsWire
 
 offlinerss can also act as the sync server for a NetNewsWire **FreshRSS**
@@ -276,6 +318,15 @@ see `.env.example`).
 | `SYNC_REFRESH_MINUTES` | `10` | Minimum time between rebuilds triggered by NetNewsWire refreshes (per server instance) |
 | `SYNC_FAILURE_GRACE_MINUTES` | `120` | How long a story whose render failed is held back, waiting for a successful render, before syncing with the "couldn't load" fallback |
 | `SYNC_BUDGET_MS` | `20000` | Render time budget for sync requests; unfinished stories join on a later refresh |
+| `OPENAI_API_KEY` | _(none)_ | Turns on interest ratings (see [Interest ratings](#interest-ratings)) |
+| `RATINGS` | _(on with a key)_ | Set `0`/`false`/`off`/`no` to disable ratings |
+| `RATING_MODEL` | `gpt-6-luna` | Decisions API model |
+| `RATING_MIN_LABELS` | `30` | Usable labelled stories needed before ratings are shown |
+| `RATING_HISTORY_MAX` | `200` | Most history examples sent per request |
+| `RATING_HISTORY_DAYS` | `60` | How far back the history looks |
+| `RATING_HISTORY_REFRESH_HOURS` | `6` | How often the history is rebuilt (each rebuild starts a new prompt cache) |
+| `RATING_HOLDOUT_PERCENT` | `10` | Share of stories rated but not shown, for measuring the ratings' effect |
+| `RATING_TIMEOUT_MS` | `15000` | Longest wait for a rating response |
 | `SYNC_MAX_CONTENT_BYTES` | `8388608` (8MB) | Cap on item HTML per contents response; the rest are sent on the next sync |
 
 ## Running
