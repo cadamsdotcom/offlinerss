@@ -92,6 +92,59 @@ With [Upstash/Vercel KV](#configuration) configured, this cache persists across
 serverless cold starts (and is namespaced per deploy, so a new deploy starts
 fresh); without it, an in-memory cache is used per instance.
 
+## Reading signals
+
+Each item carries a small script that reports how it was read, as groundwork
+for a personalised interest rating. It's designed around NetNewsWire, which runs
+scripts in item content and, when a link is clicked, opens the browser without
+unloading the item.
+
+Per view of an item it measures:
+
+- **Reading time** (`activeMs`): counted while the item is visible and there
+  was input (scroll, key, tap, click) in the last 30s; the first 20s after
+  opening count without input. Built from start/stop timestamps, so throttled
+  or suspended timers (iOS backgrounding) don't distort it.
+- **Depth** (`depth`, % of the page seen) and whether the discussion came into
+  view (`disc`).
+- **Toggles**: collapsing the article (`articleCollapsed`), and opening or
+  closing comment threads (`expands`, `collapses`). Only toggles following a
+  real click or key count; browsers fire `toggle` for every open thread on
+  load.
+- **Click-outs** (`click`, with `kind`: `original`, `thread`, `archive`,
+  `reply`, `article-link`, `comment-link`) and the **time until coming back**
+  (`return`, `awayMs`).
+- **Backgrounding** (`hide` / `resume`; `resume` repeats the hide time in case
+  the `hide` beacon was lost when the app was suspended).
+
+It sends `open` straight away, progress updates (`hb`) at 2s, 5s and 10s and
+then every 15s while anything changes, and `leave` when the item is closed.
+Every event carries the running totals, a per-view id (`v`) and an increasing
+sequence number (`seq`), so a lost, duplicated or reordered event loses no
+data: take the highest `seq` per view. With JavaScript off, a `<noscript>`
+image records just the open.
+
+Events go to `POST /events` (and `GET /events.gif` for the image). Both are
+exempt from `?secret`: each item carries its own key, an HMAC of its guid under
+`API_SECRET`, so the secret never appears in item HTML. The server keeps only
+known fields, adds the arrival time (`rx`) and a device tag (`dev`: `mac`,
+`ios` or `other`, plus a short hash of the User-Agent), and appends the event
+to an append-only log in KV:
+
+| Key | Contents |
+|-----|----------|
+| `offlinerss:events:<yyyy-mm-dd>` | List of that UTC day's events, one JSON object each; kept `EVENTS_TTL_DAYS` |
+| `offlinerss:item:<guid>` | Written once, when a story is first served: `firstServedAt`, title, links, author, source description, `articleWords` (null if the article didn't render); kept `ITEM_TTL_DAYS` |
+
+These keys don't include the render version, so renderer changes never orphan
+the history. Without KV configured, events are accepted and discarded. Working
+out labels from the log (merging views, bounding returns, the 7-day "not
+opened" rule) is a separate later step.
+
+The script only reports while the reader is online; offline reads send
+nothing. NetNewsWire's own "Open in Browser" command bypasses the page, so only
+clicks on links inside the item are seen.
+
 ## Configuration
 
 Set via environment variables (on Vercel, project env vars; locally, `.env` —
@@ -111,6 +164,10 @@ see `.env.example`).
 | `JINA_API_KEY` | _(none)_ | Optional; raises Jina's rate limit |
 | `WAYBACK` | _(on)_ | Set `0`/`false`/`off`/`no` to disable the Wayback Machine fallback |
 | `KV_REST_API_URL` / `KV_REST_API_TOKEN` | _(none)_ | Optional Upstash/Vercel KV for a persistent cache across cold starts |
+| `TRACKING` | _(on)_ | Set `0`/`false`/`off`/`no` to disable the reading-signal script and endpoints (see [Reading signals](#reading-signals)) |
+| `PUBLIC_URL` | _(from request)_ | Base URL items use to reach `/events`; defaults to the request's forwarded protocol and host |
+| `EVENTS_TTL_DAYS` | `365` | How long each day's event list is kept in KV |
+| `ITEM_TTL_DAYS` | `400` | How long each story's first-served record is kept in KV |
 
 ## Running
 

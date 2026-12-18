@@ -6,6 +6,7 @@ const { BoundedCache } = require('./lib/cache');
 const { createKvStore } = require('./lib/kvstore');
 const { renderDiscussion, renderArticle, renderFallback } = require('./lib/render');
 const { FEEDS, fetchSourceItems } = require('./lib/feeds');
+const { createTracking, PIXEL_GIF } = require('./lib/tracking');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -118,6 +119,70 @@ const sourceStore = createKvStore({
   ttlMs: SOURCE_STALE_TTL_MS,
 });
 
+// Reading signals (see README "Reading signals"). Each item gets a small script
+// that reports how it was read to /events; the events go to an append-only log
+// in KV, one list per UTC day, and each story's first-served time and details
+// are recorded once. These keys deliberately omit RENDER_VERSION: a renderer
+// change must not orphan the reading history. TRACKING=off disables both the
+// script and the endpoints.
+const tracking = createTracking({
+  secret: SECRET,
+  enabled: !/^(0|off|false|no)$/i.test(process.env.TRACKING || ''),
+});
+const DAY_MS = 24 * 60 * 60 * 1000;
+const EVENTS_TTL_MS = parseInt(process.env.EVENTS_TTL_DAYS || '365', 10) * DAY_MS;
+const ITEM_TTL_MS = parseInt(process.env.ITEM_TTL_DAYS || '400', 10) * DAY_MS;
+const eventStore = createKvStore({ keyPrefix: 'offlinerss:events:', ttlMs: EVENTS_TTL_MS });
+const itemStore = createKvStore({ keyPrefix: 'offlinerss:item:', ttlMs: ITEM_TTL_MS });
+// Guids this instance has already recorded, so a warm instance doesn't send a
+// (no-op) SET NX for every item on every build.
+const recordedItems = new BoundedCache({ maxEntries: 2000, ttlMs: ITEM_TTL_MS });
+
+// The address readers reach this service at, for links embedded in items.
+// Behind a TLS-terminating proxy (Vercel) req.protocol can read "http", and a
+// beacon to an http URL from an https page is blocked as mixed content, so
+// prefer the forwarded protocol. PUBLIC_URL overrides both.
+function baseUrlOf(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
+  const proto = String(req.get('x-forwarded-proto') || req.protocol).split(',')[0].trim();
+  return `${proto}://${req.get('host')}`;
+}
+
+// Rough word count of rendered HTML (the article's length, for normalising
+// reading time later).
+function countWords(html) {
+  const text = String(html || '').replace(/<[^>]*>/g, ' ').replace(/&[#\w]+;/g, ' ');
+  return text.split(/\s+/).filter(Boolean).length;
+}
+
+// Record when each story was first served, with its details as served (titles
+// and scores change later). Write-once, so later builds never move the date.
+async function recordServed(feed, items) {
+  if (!tracking.enabled || !itemStore.enabled) return;
+  const servedAt = new Date().toISOString();
+  const fresh = items.filter((item) => !recordedItems.get(item.guid));
+  await Promise.all(
+    fresh.map((item) => {
+      recordedItems.set(item.guid, true);
+      const record = {
+        guid: item.guid,
+        feed: feed.key,
+        firstServedAt: servedAt,
+        title: item.title,
+        link: item.link || null,
+        commentsUrl: item.commentsUrl || null,
+        author: item.author || null,
+        pubDate: item.pubDate || null,
+        selfPost: !item.hasArticle,
+        // Null when the article failed to render (or it's a self-post).
+        articleWords: item.articleWords == null ? null : item.articleWords,
+        description: item.origDescription ? String(item.origDescription).slice(0, 2000) : null,
+      };
+      return itemStore.setnx(item.guid, JSON.stringify(record));
+    })
+  );
+}
+
 // Fetch the source story list, but never let a slow/failed source fetch break an
 // otherwise-serveable feed. On success, refresh the last-good copy (L1 + L2). On
 // failure, fall back to the last good list (L1 then L2). Only a failure with no
@@ -164,6 +229,45 @@ app.use(compression());
 
 // Health check is exempt from the secret so uptime monitors can probe it.
 app.get('/health', (_req, res) => res.type('text/plain').send('ok'));
+
+// Reading-signal endpoints. Exempt from the secret too: they're called from
+// inside feed items, which carry a per-item key instead (checked in
+// cleanEvent). The tracker posts JSON as text/plain via sendBeacon, so the
+// cross-origin request needs no CORS preflight and its response is never read.
+async function storeEvent(ev) {
+  const day = new Date(ev.rx).toISOString().slice(0, 10);
+  await eventStore.rpush(day, JSON.stringify(ev));
+}
+
+app.post('/events', express.text({ type: () => true, limit: '8kb' }), async (req, res) => {
+  if (!tracking.enabled) return res.status(404).end();
+  let raw;
+  try {
+    raw = JSON.parse(req.body);
+  } catch {
+    return res.status(400).end();
+  }
+  const ev = tracking.cleanEvent(raw, req.get('user-agent'));
+  if (!ev) return res.status(403).end();
+  await storeEvent(ev);
+  res.status(204).end();
+});
+
+// The <noscript> fallback: an image load records the open when the reader has
+// JavaScript turned off.
+app.get('/events.gif', async (req, res) => {
+  if (tracking.enabled) {
+    const ev = tracking.cleanEvent(
+      { g: req.query.g, k: req.query.k, ev: req.query.ev === 'open' ? 'open' : null, at: Date.now() },
+      req.get('user-agent')
+    );
+    if (ev) {
+      ev.noscript = 1;
+      await storeEvent(ev);
+    }
+  }
+  res.set('Cache-Control', 'no-store').type('image/gif').send(PIXEL_GIF);
+});
 
 // Auth middleware - require ?secret=xxx (mirrors tpcal).
 app.use((req, res, next) => {
@@ -351,7 +455,7 @@ function buildRss(feed, items, selfUrl) {
   return parts.join('\n');
 }
 
-async function buildFeedXml(feed, selfUrl) {
+async function buildFeedXml(feed, selfUrl, baseUrl) {
   const buildStart = Date.now();
   // Query the source feed once. Each source story becomes one output item, in
   // original order: the reader-mode article (collapsible) above its discussion.
@@ -438,6 +542,7 @@ async function buildFeedXml(feed, selfUrl) {
   const renderAll = mapWithConcurrency(tasks, FETCH_CONCURRENCY, async (t) => {
     try {
       put(t, await getEntryHtml(t.cacheId, t.kind, t.targetUrl, feed.key, t.story, stats));
+      if (t.part === 'article') t.item.articleRendered = true;
     } catch (err) {
       // Surface the failure in the entry itself (with links out) instead of
       // silently falling back to a bare description, so it's diagnosable. The
@@ -483,13 +588,26 @@ async function buildFeedXml(feed, selfUrl) {
     );
   }
 
-  // Stitch each combined item's halves together, article first.
+  // Stitch each combined item's halves together, article first, with a marker
+  // where the discussion starts (the tracker notes when it comes into view).
+  // Then add the reading tracker to every item. Both are added here, per build,
+  // rather than in the cached renders, so changing them never invalidates the
+  // cache.
   for (const item of items) {
     if (item.parts) {
-      item.contentHtml = [item.parts.article, item.parts.comments].filter(Boolean).join('');
+      item.hasArticle = true;
+      if (item.articleRendered && !recordedItems.get(item.guid)) {
+        item.articleWords = countWords(item.parts.article);
+      }
+      const marker = item.parts.comments && tracking.enabled ? '<div id="ort-disc"></div>' : '';
+      item.contentHtml = [item.parts.article, marker, item.parts.comments].filter(Boolean).join('');
       delete item.parts;
     }
+    item.contentHtml =
+      (item.contentHtml || '') +
+      tracking.snippet({ guid: item.guid, baseUrl, orig: item.link, thread: item.commentsUrl });
   }
+  await recordServed(feed, items);
 
   // Final tally. If the function times out, this line never prints — the
   // unmatched `[entry] start` line(s) above pinpoint what was still in flight.
@@ -508,8 +626,9 @@ app.get('/:feed.xml', async (req, res) => {
   const feed = FEEDS[req.params.feed];
   if (!feed) return res.status(404).type('text/plain').send('Unknown feed');
   try {
-    const selfUrl = `${req.protocol}://${req.get('host')}/${feed.key}.xml`;
-    const xml = await buildFeedXml(feed, selfUrl);
+    const baseUrl = baseUrlOf(req);
+    const selfUrl = `${baseUrl}/${feed.key}.xml`;
+    const xml = await buildFeedXml(feed, selfUrl, baseUrl);
     res.type('application/rss+xml').send(xml);
   } catch (err) {
     console.error(`Error building ${feed.key} feed:`, err);
@@ -554,6 +673,13 @@ app.get('/', async (req, res) => {
         .join('')}
     </ul>
     <p><strong>Persistent cache (KV):</strong> ${escapeXml(kv)}</p>
+    <p><strong>Reading signals:</strong> ${
+      !tracking.enabled
+        ? 'off (TRACKING=off)'
+        : eventStore.enabled
+          ? 'on — events logged to KV'
+          : 'on, but KV is disabled, so events are discarded'
+    }</p>
   `);
 });
 
