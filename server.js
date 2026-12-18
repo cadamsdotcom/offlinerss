@@ -434,7 +434,7 @@ app.use(
   '/greader',
   createReaderApi({
     secret: SECRET,
-    password: process.env.SYNC_PASSWORD || SECRET,
+    password: SECRET,
     store: syncStore,
     feeds: FEEDS,
     baseUrlOf,

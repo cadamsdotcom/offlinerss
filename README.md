@@ -177,7 +177,7 @@ subscriptions and folders from NetNewsWire is refused.
 1. **Settings → Accounts → +** (Mac) or **Settings → Add Account** (iOS), and
    choose **FreshRSS**.
 2. **Username:** anything (e.g. `offlinerss`).
-   **Password:** `SYNC_PASSWORD`, or `API_SECRET` if that isn't set.
+   **Password:** your `API_SECRET`.
    **API URL:** `https://<your-deployment>/greader` (the home page shows the
    exact URL).
 3. Once it has synced, **remove the old `/hn.xml` and `/lobsters.xml`
@@ -195,7 +195,7 @@ see `.env.example`).
 
 | Var | Default | Purpose |
 |-----|---------|---------|
-| `API_SECRET` | _(required)_ | Shared secret for `?secret=` |
+| `API_SECRET` | _(required)_ | Shared secret for `?secret=`, and the sync account's password |
 | `ENTRY_TTL_MS` | `86400000` (24h) | Default cached lifetime; also the fallback for `ARTICLE_TTL_MS` |
 | `ARTICLE_TTL_MS` | _(= `ENTRY_TTL_MS`)_ | How long a rendered **article** stays cached (immutable, so long) |
 | `COMMENTS_TTL_MS` | `1800000` (30m) | How long a rendered **discussion** stays cached before re-rendering to pick up new comments |
@@ -212,7 +212,6 @@ see `.env.example`).
 | `EVENTS_TTL_DAYS` | `365` | How long each day's event list is kept in KV |
 | `ITEM_TTL_DAYS` | `400` | How long each story's first-served record is kept in KV |
 | `SYNC` | _(on)_ | Set `0`/`false`/`off`/`no` to disable the sync server (see [Syncing with NetNewsWire](#syncing-with-netnewswire)) |
-| `SYNC_PASSWORD` | _(= `API_SECRET`)_ | Password for the sync account (any username is accepted) |
 | `SYNC_RETENTION_DAYS` | `30` | How long stories stay in the sync index; older unread ones drop off (NetNewsWire then marks them read) |
 | `SYNC_SETTLE_MINUTES` | `0` | Hold new stories back this long before they sync, so their threads can grow first (NetNewsWire downloads each item once) |
 | `SYNC_REFRESH_MINUTES` | `10` | Minimum time between rebuilds triggered by NetNewsWire refreshes (per server instance) |
