@@ -85,3 +85,13 @@ test('missing estimates show ? and zero is a real estimate', () => {
   assert.equal(displayTime({ expectedSeconds: 59.9 }), '1m00s');
   assert.equal(displayTime({ expectedSeconds: 123 }), '2m03s');
 });
+
+test('feed symbols use fixed thresholds before rounding, including real zero', () => {
+  for (const [expectedSeconds, symbol] of [
+    [0, '▼▼'], [4.99, '▼▼'], [5, '▼'], [14.99, '▼'], [15, '–'],
+    [59.99, '–'], [60, '▲'], [179.99, '▲'], [180, '▲▲'],
+  ]) assert.equal(r.titleSymbol({ expectedSeconds }), symbol);
+  assert.equal(r.titleSymbol({ expectedSeconds: 180 }, true), '?');
+  assert.equal(r.titleSymbol(null), '?');
+  assert.equal(r.titleSymbol({}), '?');
+});

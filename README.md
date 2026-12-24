@@ -214,11 +214,12 @@ predicting a new story.
 
 ## Interest ratings
 
-With `OPENAI_API_KEY` set, a title like `1m23s The hidden cost of SQLite`
-means the model expects you to spend about 83 seconds on the story, including
-the chance you skip it. This includes comments and measured time on linked
-pages. A `?` means no estimate is shown. NetNewsWire keeps titles it has
-already downloaded.
+With `OPENAI_API_KEY` set, RSS and sync titles show predicted engagement
+as ▲▲ (180s or more), ▲ (60s to under 180s), – (15s to under 60s),
+▼ (5s to under 15s) or ▼▼ (under 5s). A `?` marks missing or held-out
+estimates. The debug page still shows the estimated time, including the
+chance of skipping, comments and measured time on linked pages.
+NetNewsWire keeps titles it has already downloaded.
 
 The Decisions API receives one score question per new story in a batch.
 Each history example contains only title, site, word count and observed

@@ -965,7 +965,7 @@ async function rateItems(feed, items, { predict = true, deadline = Date.now() + 
     if (item.displayTitle) continue;
     const pred = RATINGS_ENABLED ? predCache.get(item.guid) : null;
     const held = ratings.inHoldout(item.guid, RATING_HOLDOUT_PERCENT);
-    item.displayTitle = `${held ? '?' : ratings.displayTime(pred)} ${item.title}`;
+    item.displayTitle = `${ratings.titleSymbol(pred, held)} ${item.title}`;
   }
 }
 
