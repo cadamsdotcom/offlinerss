@@ -215,65 +215,39 @@ predicting a new story.
 
 ## Interest ratings
 
-With `OPENAI_API_KEY` set, each new story gets a rating in its title:
+With `OPENAI_API_KEY` set, a title like `1m23s The hidden cost of SQLite`
+means the model expects you to spend about 83 seconds on the story, including
+the chance you skip it. This includes comments and measured time on linked
+pages. A `?` means no estimate is shown. NetNewsWire keeps titles it has
+already downloaded.
 
-```
-▲▲ The hidden cost of SQLite's WAL mode
-– Show HN: A tiny Forth for microcontrollers
-▼▼ Company X raises Series B
-```
+The Decisions API receives one score question per new story in a batch.
+Each history example contains only title, site, word count and observed
+seconds. Both reads and skips must be at least seven days old before they
+can enter history. Known skips and bulk dismissals count as zero. Unknown
+times, unresolved click-outs and bounces are excluded. With no examples,
+the server skips the API call.
 
-The symbol ranks how likely the story is to be worth your time against your
-last 200 rated stories: ▲▲ top 10%, ▲ next 20%, – middle 40%, ▼ next 20%,
-▼▼ bottom 10%. Until there are 10 recent ratings to rank against, fixed
-cut-offs on the probability are used instead (▲▲ 80%+, ▲ 60%+, – 35%+,
-▼ 15%+, ▼▼ below). Every title gets a symbol: ? means there's no rating to
-show (ratings off, not enough labels yet, the rating call failed, or the story
-is in the holdout).
-
-How it works (`lib/ratings.js`):
-
-- **History.** Your labelled stories from the last `RATING_HISTORY_DAYS`
-  (those whose outcome says something about interest), newest first, up to
-  `RATING_HISTORY_MAX`. Each is described by what was known before reading
-  (title, site, length, and points and comments for HN) plus what you did
-  ("opened, engaged 200s (read some)", "not opened", "starred, opened comment
-  threads"...). Rebuilt at most every `RATING_HISTORY_REFRESH_HOURS` and shared
-  between instances through KV. Nothing is shown until it has
-  `RATING_MIN_LABELS` usable stories, with at least 5 opened and 5 not.
-- **Prediction.** One [Decisions API](https://developers.openai.com/api/docs/guides/decisions)
-  request per feed build with new stories: the history as JSON, and one yes/no
-  question per story: will you find it worth your time (opened and engaged
-  for at least 45s, or starred, clicked through, or threads opened, matching
-  the labels)? Each story is rated once, when first seen. Only the model's
-  answer is stored (probability, model, history size, time); the rank, the
-  symbol and whether it's held out are worked out each time a title is
-  produced, so changing how ratings are shown never touches stored data.
-  Stored ratings (`offlinerss:pred:<guid>`) are included in the labels export
-  as `prediction`, for checking them against what happened.
-- **Prompt caching.** Everything before the questions is identical until the
-  history is rebuilt, and is sent with a `prompt_cache_key` for that history
-  version, so repeat calls read it from OpenAI's prompt cache. An instance makes
-  its rating calls one at a time, so the second feed's call can use the cache
-  the first one wrote. The log line for each call shows cached input tokens.
-- **Holdout.** `RATING_HOLDOUT_PERCENT` of stories are rated but not shown, so
-  the symbols' effect on what you read can be measured. Synced stories keep the
-  title they first downloaded with (NetNewsWire doesn't refetch), so a story
-  first seen before its rating existed stays unrated there.
+The five time ranges are zero, (0,15), [15,60), [60,300) and 300+ seconds.
+The server weights the reader's mean seconds in each range by its predicted
+probability. Empty ranges use 0, 7.5, 37.5, 180 and 300 seconds respectively.
+The labels export records `prediction.expectedSeconds`, the probabilities
+in range order, model, history size and timestamp. `RATING_HOLDOUT_PERCENT`
+keeps a stable sample of estimates hidden in the feed for evaluation.
 
 ## Debugging
 
 `/debug?secret=…` (linked from the home page) shows:
 
 - **Status:** KV, reading signals, the sync server's counts (indexed, read,
-  starred), whether ratings are on, the rating history's readiness, and the
+  starred), whether ratings are on, the history size, and the
   estimated reading speed.
 - **Activity log:** sync refreshes, status changes and contents sent to
   NetNewsWire, rating calls (with input and cached tokens), and errors, from
   every server instance (kept in KV: last 300 entries, 14 days).
 - **Latest events** as they arrive (use *Auto-refresh* while reading a story).
 - **Stories** from the last few days (`&days=`) with their rating
-  (symbol, probability, rank, held out or not) and what the labels made of
+  (estimated time and holdout status) and what the labels made of
   them. Click one for its full event trail, sync state, prediction and label
   row (`&guid=`).
 
@@ -281,8 +255,8 @@ How it works (`lib/ratings.js`):
 exact request the rating model would get for the newest stories (`&n=`), with
 its size, without sending it.
 
-**Reset ratings** (under *Maintenance*, after a confirmation prompt) deletes every stored rating, the list they're ranked against and the cached
-rating history (all keys under `offlinerss:pred:`). Stories still being served
+**Reset ratings** (under *Maintenance*, after a confirmation prompt) deletes every stored forecast and the cached
+rating history (all keys under `offlinerss:duration:`). Stories still being served
 are re-rated on the next build; titles NetNewsWire has already downloaded
 don't change. Events, labels, sync state and the render cache are untouched.
 
@@ -361,7 +335,6 @@ see `.env.example`).
 | `OPENAI_API_KEY` | _(none)_ | Turns on interest ratings (see [Interest ratings](#interest-ratings)) |
 | `RATINGS` | _(on with a key)_ | Set `0`/`false`/`off`/`no` to disable ratings |
 | `RATING_MODEL` | `gpt-6-luna` | Decisions API model |
-| `RATING_MIN_LABELS` | `30` | Usable labelled stories needed before ratings are shown |
 | `RATING_HISTORY_MAX` | `200` | Most history examples sent per request |
 | `RATING_HISTORY_DAYS` | `60` | How far back the history looks |
 | `RATING_HISTORY_REFRESH_HOURS` | `6` | How often the history is rebuilt (each rebuild starts a new prompt cache) |

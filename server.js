@@ -872,37 +872,28 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
 //   labels were computed with is in the X-Reader-Wpm header.
 // /export/events.jsonl?from=YYYY-MM-DD&to=YYYY-MM-DD  the raw event log for
 //   those UTC days (default: the last 7), for keeping a durable copy.
-const labelData = createLabelData({ kv: syncKv });
+const PRED_PREFIX = 'offlinerss:duration:';
+const labelData = createLabelData({ kv: syncKv, predPrefix: PRED_PREFIX });
 // Interest ratings (see README "Interest ratings" and lib/ratings.js). On
 // when OPENAI_API_KEY is set. New stories are rated once, in the build that
 // first sees them, against a history rebuilt from the labels at most every
 // RATING_HISTORY_REFRESH_HOURS (shared between instances via KV). Nothing is
-// shown until the history has RATING_MIN_LABELS usable stories.
+// shown without a forecast except the ? marker.
 const RATINGS_ENABLED = Boolean(process.env.OPENAI_API_KEY) && !/^(0|off|false|no)$/i.test(process.env.RATINGS || '');
 const intEnv = (name, dflt) => parseInt(process.env[name] || String(dflt), 10);
 const RATING_MODEL = process.env.RATING_MODEL || 'gpt-6-luna';
 const RATING_API_URL = process.env.RATING_API_URL || 'https://api.openai.com/v1/decisions';
-const RATING_MIN_LABELS = intEnv('RATING_MIN_LABELS', 30);
 const RATING_HISTORY_MAX = intEnv('RATING_HISTORY_MAX', 200);
 const RATING_HISTORY_DAYS = intEnv('RATING_HISTORY_DAYS', 60);
 const RATING_HISTORY_REFRESH_MS = intEnv('RATING_HISTORY_REFRESH_HOURS', 6) * 60 * 60 * 1000;
 const RATING_HOLDOUT_PERCENT = intEnv('RATING_HOLDOUT_PERCENT', 10);
 const RATING_TIMEOUT_MS = intEnv('RATING_TIMEOUT_MS', 15000);
-const RATING_RECENT_MAX = 200;
-const predStore = createKvStore({ keyPrefix: 'offlinerss:pred:', ttlMs: ITEM_TTL_MS });
-const PRED_KEY = (guid) => `offlinerss:pred:${guid}`;
-// Recent probabilities to rank against.
-const RECENT_KEY = 'offlinerss:pred:_ranking';
+const predStore = createKvStore({ keyPrefix: PRED_PREFIX, ttlMs: ITEM_TTL_MS });
+const PRED_KEY = (guid) => PRED_PREFIX + guid;
 // Ratings already read from KV. Short-lived, so a reset (see /debug) reaches
 // every instance within minutes.
 const predCache = new BoundedCache({ maxEntries: 4000, ttlMs: 10 * 60 * 1000 });
 let historyMem = null;
-let lastRatingNote = '';
-
-async function noteRating(msg) {
-  if (msg !== lastRatingNote) await debugLog('rating', 'info', msg);
-  lastRatingNote = msg;
-}
 
 async function getRatingHistory() {
   const now = Date.now();
@@ -916,25 +907,11 @@ async function getRatingHistory() {
   const since = now - RATING_HISTORY_DAYS * DAY_MS;
   const [stories, events] = await Promise.all([labelData.loadStories(since), labelData.loadEvents(since - DAY_MS, now)]);
   const { rows } = labelStories(stories, events, { now });
-  historyMem = {
-    at: now,
-    ...ratings.buildHistory(rows, { maxRows: RATING_HISTORY_MAX, minLabels: RATING_MIN_LABELS }),
-  };
+  historyMem = { at: now, ...ratings.buildHistory(rows, { now, maxRows: RATING_HISTORY_MAX }) };
   await predStore.set('_history', JSON.stringify(historyMem), RATING_HISTORY_REFRESH_MS);
   return historyMem;
 }
 
-const storyForRating = (feed, item) => ({
-  title: item.title,
-  feed: feed.key,
-  link: item.link,
-  selfPost: !item.hasArticle,
-  articleWords: item.articleWords ?? null,
-  description: item.origDescription,
-});
-
-// Ask the Decisions API about stories with no rating yet, and store the
-// answers. Each rating is ranked against the last RATING_RECENT_MAX ratings.
 // Calls on an instance run one at a time: the feeds are rebuilt in parallel,
 // and two simultaneous calls would each pay full price for the shared prefix,
 // where back to back the second reads it from the prompt cache.
@@ -950,20 +927,11 @@ function predictRatings(feed, items, timeoutMs) {
 
 async function predictRatingsNow(feed, items, timeoutMs) {
   const history = await getRatingHistory();
-  if (!history.ready) {
-    await noteRating(
-      `waiting for labels: ${history.size}/${RATING_MIN_LABELS} usable stories ` +
-        `(${history.opened} opened, ${history.notOpened} not)`
-    );
-    return;
-  }
-  const batch = items.slice(0, 150);
-  const request = ratings.buildRequest({
-    model: RATING_MODEL,
-    history,
-    stories: batch.map((item) => storyForRating(feed, item)),
-    cacheKey: `offlinerss-history-${history.at}`,
-  });
+  if (!history.examples.length) return;
+  const batch = items.filter(item => !history.guids.includes(item.guid)).slice(0, 150);
+  if (!batch.length) return;
+  const stories = batch.map(item => ({ ...item, selfPost: !item.hasArticle }));
+  const request = ratings.buildRequest({ model: RATING_MODEL, history, stories });
   const t0 = Date.now();
   const response = await ratings.callDecisions({
     url: RATING_API_URL,
@@ -972,68 +940,32 @@ async function predictRatingsNow(feed, items, timeoutMs) {
     timeoutMs,
   });
   const byName = new Map((response.answers || []).map((a) => [a.name, a]));
-  const results = batch.map((item, i) => ratings.interpret(byName.get(`s${i}`)));
   const now = Date.now();
   const writes = [];
   batch.forEach((item, i) => {
-    const probability = results[i];
-    if (probability == null) return;
-    // Only the model's answer and where it came from; rank, symbol and
-    // holdout are worked out when the title is produced (see presentRating).
-    const pred = {
-      probability,
-      model: response.model || RATING_MODEL,
-      historySize: history.size,
-      at: now,
-    };
+    const estimate = ratings.interpret(byName.get(`d${i}`), history);
+    if (!estimate) return;
+    const pred = { ...estimate, model: response.model || RATING_MODEL, at: now };
     predCache.set(item.guid, pred);
     writes.push(['SET', PRED_KEY(item.guid), JSON.stringify(pred), 'NX', 'EX', String(Math.round(ITEM_TTL_MS / 1000))]);
-    writes.push(['LPUSH', RECENT_KEY, String(probability)]);
   });
-  if (writes.length) {
-    writes.push(['LTRIM', RECENT_KEY, '0', String(RATING_RECENT_MAX - 1)]);
-    await syncKv.pipeline(writes);
-    recentMem = null; // re-read with the new ratings
-  }
+  if (writes.length) await syncKv.pipeline(writes);
   const u = response.usage || {};
   await debugLog(
     'rating',
     'info',
-    `${feed.key}: rated ${results.filter((p) => p != null).length}/${batch.length} in ${Date.now() - t0}ms ` +
-      `(history ${history.size}, input tokens ${u.input_tokens ?? '?'}, cached ${u.input_tokens_details?.cached_tokens ?? '?'})`
+    `${feed.key}: rated ${writes.length}/${batch.length} in ${Date.now() - t0}ms ` +
+      `(history ${history.examples.length}, input tokens ${u.input_tokens ?? '?'}, cached ${u.input_tokens_details?.cached_tokens ?? '?'})`
   );
-}
-
-// Attach ratings to items: the stored one, or a new prediction when `predict`
-// and there's time before `deadline`. The symbol prefixes the title; the
-// stored title is never changed.
-// The recent probabilities ratings are ranked against (raw data, read from KV
-// at most once a minute per instance).
-let recentMem = null;
-async function recentRatings() {
-  if (recentMem && Date.now() - recentMem.at < 60 * 1000) return recentMem.values;
-  const raw = syncKv.enabled ? await syncKv.command(['LRANGE', RECENT_KEY, '0', String(RATING_RECENT_MAX - 1)]) : [];
-  recentMem = { at: Date.now(), values: (raw || []).map(Number).filter(Number.isFinite) };
-  return recentMem.values;
-}
-
-// How a story's rating is shown right now: symbol, rank and basis, or the
-// no-rating symbol (no rating, or held out to measure the symbols' effect).
-function presentRating(guid, pred, recent) {
-  const held = ratings.inHoldout(guid, RATING_HOLDOUT_PERCENT);
-  const shown = !held && ratings.present(pred, recent);
-  return shown ? { ...shown, held } : { symbol: ratings.NO_RATING, percentile: null, basis: held ? 'held out' : 'none', held };
 }
 
 async function rateItems(feed, items, { predict = true, deadline = Date.now() + RATING_TIMEOUT_MS } = {}) {
   if (RATINGS_ENABLED && syncKv.enabled && items.length) await lookUpOrPredict(feed, items, predict, deadline);
-  // Every title gets a symbol: the rating's, or ? when there's none to show
-  // (ratings off, not enough labels yet, the call failed, or held out).
-  const recent = RATINGS_ENABLED ? await recentRatings().catch(() => []) : [];
   for (const item of items) {
     if (item.displayTitle) continue;
     const pred = RATINGS_ENABLED ? predCache.get(item.guid) : null;
-    item.displayTitle = `${presentRating(item.guid, pred, recent).symbol} ${item.title}`;
+    const held = ratings.inHoldout(item.guid, RATING_HOLDOUT_PERCENT);
+    item.displayTitle = `${held ? '?' : ratings.displayTime(pred)} ${item.title}`;
   }
 }
 
@@ -1119,14 +1051,12 @@ app.get('/debug', async (req, res) => {
         ['ZCARD', 'offlinerss:sync:index'],
         ['SCARD', 'offlinerss:sync:read'],
         ['SCARD', 'offlinerss:sync:starred'],
-        ['LLEN', RECENT_KEY],
       ]),
       getRatingHistory().catch(() => null),
     ]);
     const { rows, wpm, wpmSamples } = labelStories(stories, events, { now });
     rows.sort((a, b) => b.availableAt - a.availableAt);
-    const recent = await recentRatings().catch(() => []);
-    for (const r of rows) r.presented = presentRating(r.guid, r.prediction, recent);
+    for (const r of rows) r.held = ratings.inHoldout(r.guid, RATING_HOLDOUT_PERCENT);
     const titles = new Map(rows.map((r) => [r.guid, r.title]));
     const latest = [...events]
       .sort((a, b) => b.rx - a.rx)
@@ -1177,11 +1107,9 @@ app.get('/debug', async (req, res) => {
       ratings: {
         enabled: RATINGS_ENABLED,
         model: RATING_MODEL,
-        minLabels: RATING_MIN_LABELS,
         reason: process.env.OPENAI_API_KEY ? 'off (RATINGS=off)' : 'off (no OPENAI_API_KEY)',
       },
-      history: history && { at: history.at, ready: history.ready, size: history.size, opened: history.opened, notOpened: history.notOpened },
-      recentRatings: Number(counts[3]) || 0,
+      history: history && { at: history.at, size: history.examples.length },
       wpm,
       wpmSamples,
       log: (logRaw || []).map((x) => {
@@ -1206,8 +1134,7 @@ app.get('/debug', async (req, res) => {
   }
 });
 
-// Reset ratings: deletes every stored rating, the ranking list and the cached
-// history (all keys under offlinerss:pred:), then they're rebuilt as stories
+// Reset forecasts and cached history. Estimates are rebuilt as stories
 // are served. Events, labels, sync state and the render cache are untouched.
 // POST only, so a refresh or a link preview can't trigger it.
 app.post('/debug/reset-ratings', async (req, res) => {
@@ -1218,14 +1145,13 @@ app.post('/debug/reset-ratings', async (req, res) => {
     const keys = [];
     let cursor = '0';
     do {
-      const [next, batch] = await syncKv.command(['SCAN', cursor, 'MATCH', 'offlinerss:pred:*', 'COUNT', '1000']);
+      const [next, batch] = await syncKv.command(['SCAN', cursor, 'MATCH', PRED_PREFIX + '*', 'COUNT', '1000']);
       keys.push(...(batch || []));
       cursor = String(next);
     } while (cursor !== '0');
     for (let i = 0; i < keys.length; i += 500) await syncKv.command(['DEL', ...keys.slice(i, i + 500)]);
     predCache.clear();
     historyMem = null;
-    recentMem = null;
     await debugLog('rating', 'warn', `ratings reset: deleted ${keys.length} key(s)`);
     back(`Ratings reset: deleted ${keys.length} key(s). Stories are re-rated as they're served.`);
   } catch (err) {
@@ -1245,12 +1171,10 @@ app.get('/debug/rating-request.json', async (req, res) => {
       model: RATING_MODEL,
       history,
       stories: newest,
-      cacheKey: `offlinerss-history-${history.at}`,
     });
     res.json({
       note: 'Not sent. This is the request the rating model would get for the newest stories.',
-      historyReady: history.ready,
-      historySize: history.size,
+      historySize: history.examples.length,
       requestBytes: Buffer.byteLength(JSON.stringify(request)),
       roughInputTokens: Math.round(Buffer.byteLength(JSON.stringify(request.input)) / 4),
       request,
@@ -1323,11 +1247,7 @@ app.get('/', async (req, res) => {
     <p><strong>Interest ratings:</strong> ${
       !RATINGS_ENABLED
         ? process.env.OPENAI_API_KEY ? 'off (RATINGS=off)' : 'off (no OPENAI_API_KEY)'
-        : historyMem
-          ? historyMem.ready
-            ? `on — history of ${historyMem.size} labelled stories`
-            : `waiting for labels (${historyMem.size}/${RATING_MIN_LABELS} usable stories so far)`
-          : 'on (history not loaded yet on this instance)'
+        : 'on'
     }</p>
     <p><strong>Sync server:</strong> ${
       !SYNC_ENABLED
