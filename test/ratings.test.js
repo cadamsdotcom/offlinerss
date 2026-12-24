@@ -5,20 +5,34 @@ const assert = require('node:assert/strict');
 const r = require('../lib/ratings');
 const { buildHistory, buildRequest, interpret, displayTime } = r;
 const seconds = row => buildHistory([row], { now }).examples[0]?.seconds ?? null;
-const { DEFAULTS } = require('../lib/labels');
+const { labelStories } = require('../lib/labels');
 
 const now = Date.UTC(2026, 11, 24);
 const row = (ms, guid = 'old') => ({
   guid, title: 'Test', link: 'https://www.example.org/article', articleWords: 123,
-  availableAt: now - DEFAULTS.negativeAfterMs, starred: true, prediction: { probability: 1 },
+  availableAt: now - 60000, starred: true, prediction: { probability: 1 },
   outcome: { opened: ms !== 0, engagedMs: ms },
 });
 const history = buildHistory([row(0), row(60000), row(120000), row(500000)], { now });
 const score = (...p) => ({ type: 'score', probabilities: p.map((probability, value) => ({ value, probability })).reverse() });
 
-test('both reads and skips must mature before truncating history', () => {
-  const fresh = [row(0), row(45000)].map(r => ({ ...r, availableAt: r.availableAt + 1 }));
-  const h = buildHistory([...fresh, row(0), row(1000)], { now, maxRows: 1 });
+test('use measured reads and synced skips immediately, leaving pending stories out', () => {
+  const stories = ['read', 'bulk', 'single', 'pending'].map(guid => ({ guid, title: guid, availableAt: now - 60000 }));
+  const events = [
+    { src: 'sync', g: 'read', ev: 'read', rx: now, batch: 17 },
+    { src: 'sync', g: 'bulk', ev: 'read', rx: now, batch: 17 },
+    { src: 'sync', g: 'single', ev: 'read', rx: now, batch: 1 },
+    { g: 'read', v: 'a', seq: 0, ev: 'open', at: now - 45000, rx: now - 45000, activeMs: 0 },
+    { g: 'read', v: 'a', seq: 1, ev: 'leave', at: now, rx: now, activeMs: 45000 },
+  ];
+  const { rows } = labelStories(stories, events, { now });
+  const h = buildHistory(rows, { now });
+  assert.deepEqual(h.examples.map(x => [x.title, x.seconds]), [['read', 45], ['bulk', 0], ['single', 0]]);
+});
+
+test('pending stories do not displace observations at the history limit', () => {
+  const pending = { ...row(null), availableAt: now };
+  const h = buildHistory([pending, row(1000), { ...row(0), availableAt: now - 1 }], { now, maxRows: 1 });
   assert.deepEqual(h.examples, [{ title: 'Test', site: 'example.org', words: 123, seconds: 0 }]);
 });
 

@@ -181,12 +181,11 @@ each taking its highest-`seq` totals) and its sync events:
 | `positive` | `read_fully` | Read time at least 80% of the article's expected reading time (short articles) |
 | `weak_positive` | `bounced` | Clicked out but came back within 10s (paywall, bot wall: intent, not a judgment) |
 | `weak_positive` | `opened` | Opened for 10–45s without a stronger signal |
-| `weak_positive` | `read_offline` | Read according to sync, with no page view (read offline) |
 | `weak_positive` | `opened_no_js` | Only the no-JavaScript image recorded an open |
 | `negative` | `glanced` | Opened for under 10s |
 | `negative` | `gave_up` | Opened for 10–45s, under 20% of the article's expected reading time |
 | `negative` | `not_opened` | Not opened within 7 days of becoming available, while you opened at least 3 other stories in that time |
-| `weak_negative` | `dismissed` | Marked read in a sync request of 10+ items with no page view ("mark all as read") |
+| `weak_negative` | `dismissed` | Marked read via sync without a recorded view |
 | `neutral` | `passed_over` | Only near-instant views followed within 1.5s by another open (moving through the list) |
 | `neutral` | `reader_away` | Not opened, but you weren't reading that week |
 | `pending` | | Not opened yet and the 7 days aren't up |
@@ -205,8 +204,8 @@ the rules' exclusions:
 
 | Field | Values |
 |---|---|
-| `opened` | `true`, `false` (not opened in 7 days while reading other stories, or dismissed in bulk), or `null` when the story says nothing about interest (pending, reader away, only passed over in the list) |
-| `engagedMs` | Engaged time when opened; `0` when not opened; `null` when the time isn't meaningful or known (read offline, starred without a page view, no JavaScript, or a bounce, which is about the site rather than the story) |
+| `opened` | `true`, `false` (not opened in 7 days while reading other stories, or marked read without a view), or `null` when the story says nothing about interest (pending, reader away, only passed over in the list) |
+| `engagedMs` | Engaged time when opened; `0` when not opened; `null` when the time isn't meaningful or known (starred without a page view, no JavaScript, or a bounce, which is about the site rather than the story) |
 | `strongSignal` | `true` if starred, kept unread, clicked out, or a thread was expanded |
 
 The other fields are outcomes too: they describe what happened after you saw
@@ -223,9 +222,12 @@ already downloaded.
 
 The Decisions API receives one score question per new story in a batch.
 Each history example contains only title, site, word count and observed
-seconds. Both reads and skips must be at least seven days old before they
-can enter history. Known skips and bulk dismissals count as zero. Unknown
-times, unresolved click-outs and bounces are excluded. With no examples,
+seconds. Measured reads enter history on the next refresh. A sync read with
+no recorded view counts as zero seconds. This can include offline reads
+when the tracker could not report them. Inferring a skip from silence
+requires seven days
+and activity on other stories. Pending stories, unknown times, unresolved
+click-outs and bounces are excluded. With no examples,
 the server skips the API call.
 
 The five time ranges are zero, (0,15), [15,60), [60,300) and 300+ seconds.

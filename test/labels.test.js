@@ -164,17 +164,13 @@ test('starred via sync -> positive even without a page view', () => {
   assert.equal(r.s.bucket, null);
 });
 
-test('read via sync, no page view, small batch -> read offline (weak positive)', () => {
-  const r = label([story('s')], [sync('s', 'read', T0 + DAY, 2)]);
-  assert.equal(r.s.interest, 'weak_positive');
-  assert.deepEqual(r.s.reasons, ['read_offline']);
-});
-
-test('read via sync in a large batch with no page view -> dismissed in bulk', () => {
-  const r = label([story('s')], [sync('s', 'read', T0 + DAY, 40)]);
-  assert.equal(r.s.interest, 'weak_negative');
-  assert.deepEqual(r.s.reasons, ['dismissed']);
-  assert.equal(r.s.bucket, 0);
+test('a sync read without a view counts as a skip regardless of request size', () => {
+  for (const batch of [1, 40]) {
+    const r = label([story('s')], [sync('s', 'read', T0 + DAY, batch)], T0 + DAY);
+    assert.deepEqual(r.s.reasons, ['dismissed']);
+    assert.equal(r.s.bucket, 0);
+    assert.deepEqual(r.s.outcome, { opened: false, engagedMs: 0, strongSignal: false });
+  }
 });
 
 test('marked unread again after reading -> kept for later, positive', () => {
@@ -240,15 +236,13 @@ test('compact outcome keeps the exclusions', () => {
     ]),
     // glanced
     ...view('glance', 'v3', T0 + 4 * DAY, [{ ev: 'leave', at: T0 + 4 * DAY + 3000, activeMs: 3000 }]),
-    sync('offline', 'read', T0 + 2 * DAY, 1),
     sync('bulk', 'read', T0 + 2 * DAY, 30),
     sync('star', 'star', T0 + 2 * DAY),
   ];
-  const r = label(['read', 'bounce', 'glance', 'offline', 'bulk', 'star', 'skipped'].map((g) => story(g)), evs);
+  const r = label(['read', 'bounce', 'glance', 'bulk', 'star', 'skipped'].map((g) => story(g)), evs);
   assert.deepEqual(r.read.outcome, { opened: true, engagedMs: 6 * MIN, strongSignal: false });
   assert.deepEqual(r.bounce.outcome, { opened: true, engagedMs: null, strongSignal: false });
   assert.deepEqual(r.glance.outcome, { opened: true, engagedMs: 3000, strongSignal: false });
-  assert.deepEqual(r.offline.outcome, { opened: true, engagedMs: null, strongSignal: false });
   assert.deepEqual(r.bulk.outcome, { opened: false, engagedMs: 0, strongSignal: false });
   assert.deepEqual(r.star.outcome, { opened: true, engagedMs: null, strongSignal: true });
   assert.deepEqual(r.skipped.outcome, { opened: false, engagedMs: 0, strongSignal: false });

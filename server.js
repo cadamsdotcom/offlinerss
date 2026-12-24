@@ -899,7 +899,7 @@ async function getRatingHistory() {
   const now = Date.now();
   if (historyMem && now - historyMem.at < RATING_HISTORY_REFRESH_MS) return historyMem;
   try {
-    const cached = JSON.parse((await predStore.get('_history')) || 'null');
+    const cached = JSON.parse((await predStore.get('_observations')) || 'null');
     if (cached && now - cached.at < RATING_HISTORY_REFRESH_MS) return (historyMem = cached);
   } catch {
     // Rebuild below.
@@ -908,7 +908,7 @@ async function getRatingHistory() {
   const [stories, events] = await Promise.all([labelData.loadStories(since), labelData.loadEvents(since - DAY_MS, now)]);
   const { rows } = labelStories(stories, events, { now });
   historyMem = { at: now, ...ratings.buildHistory(rows, { now, maxRows: RATING_HISTORY_MAX }) };
-  await predStore.set('_history', JSON.stringify(historyMem), RATING_HISTORY_REFRESH_MS);
+  await predStore.set('_observations', JSON.stringify(historyMem), RATING_HISTORY_REFRESH_MS);
   return historyMem;
 }
 
@@ -1166,7 +1166,7 @@ app.get('/debug/rating-request.json', async (req, res) => {
     const n = Math.min(Math.max(parseInt(req.query.n, 10) || 5, 1), 50);
     const now = Date.now();
     const [history, stories] = await Promise.all([getRatingHistory(), labelData.loadStories(now - 3 * DAY_MS)]);
-    const newest = stories.sort((a, b) => b.availableAt - a.availableAt).slice(0, n);
+    const newest = stories.filter(s => !history.guids.includes(s.guid)).sort((a, b) => b.availableAt - a.availableAt).slice(0, n);
     const request = ratings.buildRequest({
       model: RATING_MODEL,
       history,
