@@ -882,7 +882,7 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
 //   labels were computed with is in the X-Reader-Wpm header.
 // /export/events.jsonl?from=YYYY-MM-DD&to=YYYY-MM-DD  the raw event log for
 //   those UTC days (default: the last 7), for keeping a durable copy.
-const PRED_PREFIX = 'offlinerss:duration:';
+const PRED_PREFIX = 'offlinerss:interest:v2:';
 const labelData = createLabelData({ kv: syncKv, predPrefix: PRED_PREFIX });
 // Interest ratings (see README "Interest ratings" and lib/ratings.js). On
 // when OPENAI_API_KEY is set. New stories are rated once, in the build that
@@ -896,7 +896,6 @@ const RATING_API_URL = process.env.RATING_API_URL || 'https://api.openai.com/v1/
 const RATING_HISTORY_MAX = intEnv('RATING_HISTORY_MAX', 200);
 const RATING_HISTORY_DAYS = intEnv('RATING_HISTORY_DAYS', 60);
 const RATING_HISTORY_REFRESH_MS = intEnv('RATING_HISTORY_REFRESH_HOURS', 6) * 60 * 60 * 1000;
-const RATING_HOLDOUT_PERCENT = intEnv('RATING_HOLDOUT_PERCENT', 10);
 const RATING_TIMEOUT_MS = intEnv('RATING_TIMEOUT_MS', 15000);
 const predStore = createKvStore({ keyPrefix: PRED_PREFIX, ttlMs: ITEM_TTL_MS });
 const PRED_KEY = (guid) => PRED_PREFIX + guid;
@@ -916,7 +915,7 @@ async function getRatingHistory() {
   }
   const since = now - RATING_HISTORY_DAYS * DAY_MS;
   const [stories, events] = await Promise.all([labelData.loadStories(since), labelData.loadEvents(since - DAY_MS, now)]);
-  const { rows } = labelStories(stories, events, { now });
+  const { rows } = labelStories(stories, events.filter(e => e.rx <= now), { now });
   historyMem = { at: now, ...ratings.buildHistory(rows, { now, maxRows: RATING_HISTORY_MAX }) };
   await predStore.set('_observations', JSON.stringify(historyMem), RATING_HISTORY_REFRESH_MS);
   return historyMem;
@@ -974,8 +973,7 @@ async function rateItems(feed, items, { predict = true, deadline = Date.now() + 
   for (const item of items) {
     if (item.displayTitle) continue;
     const pred = RATINGS_ENABLED ? predCache.get(item.guid) : null;
-    const held = ratings.inHoldout(item.guid, RATING_HOLDOUT_PERCENT);
-    item.displayTitle = `${ratings.titleSymbol(pred, held)} ${item.title}`;
+    item.displayTitle = `${ratings.titleSymbol(pred)} ${item.title}`;
   }
 }
 
@@ -1069,7 +1067,6 @@ app.get('/debug', async (req, res) => {
     ]);
     const { rows, wpm, wpmSamples } = labelStories(stories, events, { now });
     rows.sort((a, b) => b.availableAt - a.availableAt);
-    for (const r of rows) r.held = ratings.inHoldout(r.guid, RATING_HOLDOUT_PERCENT);
     const titles = new Map(rows.map((r) => [r.guid, r.title]));
     const latest = [...events]
       .sort((a, b) => b.rx - a.rx)
