@@ -96,9 +96,11 @@ const failStore = createKvStore({
 // link-out fallback. Refreshed on every successful render, so it only ages
 // while renders keep failing. A slightly stale comment thread — or a day-old
 // copy of an immutable article — beats a "couldn't load" card. Read only on
-// the failure paths below, so the warm/success path never touches it. Mirrors
-// the entry cache's L1 + L2 layering.
-const STALE_TTL_MS = parseInt(process.env.STALE_TTL_MS || String(24 * 60 * 60 * 1000), 10);
+// the failure paths below, so the warm/success path never touches it, and by
+// sync downloads (`reuse` in getEntryHtml), so a device that's been idle for
+// days can catch up without re-rendering every story. Mirrors the entry
+// cache's L1 + L2 layering.
+const STALE_TTL_MS = parseInt(process.env.STALE_TTL_MS || String(7 * 24 * 60 * 60 * 1000), 10);
 const lastGoodCache = new BoundedCache({ maxEntries: ENTRY_MAX, ttlMs: STALE_TTL_MS });
 const lastGoodStore = createKvStore({
   keyPrefix: `offlinerss:${RENDER_VERSION}:good:`,
@@ -318,7 +320,7 @@ async function syncRefresh(baseUrl) {
   }
 }
 
-// Render stored items for NetNewsWire, from the render cache where possible.
+// Render stored items for NetNewsWire, from saved renders where possible.
 // Returns guid -> item for items that are ready; unfinished ones are left out.
 async function syncContentsFor(records, baseUrl) {
   const deadline = Date.now() + SYNC_BUDGET_MS;
@@ -331,7 +333,7 @@ async function syncContentsFor(records, baseUrl) {
   const ready = new Map();
   await Promise.all(
     [...byFeed].map(async ([key, sources]) => {
-      const { items } = await assembleItems(FEEDS[key], sources, baseUrl, { deadline });
+      const { items } = await assembleItems(FEEDS[key], sources, baseUrl, { deadline, reuse: true });
       const done = items.filter((item) => !item.budgeted);
       await rateItems(FEEDS[key], done);
       for (const item of done) ready.set(item.guid, item);
@@ -534,9 +536,10 @@ async function getLastGood(id) {
  * the persistent KV store (L2) if configured, and only re-renders on a full
  * miss — populating both layers so later builds and cold starts reuse it. When
  * a re-render fails, falls back to the last good render (stale-on-error) before
- * giving up and letting the caller show the link-out fallback.
+ * giving up and letting the caller show the link-out fallback. With `reuse`,
+ * the last good render is used without attempting a re-render.
  */
-async function getEntryHtml(id, kind, targetUrl, feedKey, story, stats) {
+async function getEntryHtml(id, kind, targetUrl, feedKey, story, stats, reuse) {
   // Comments are append-only and grow while a story is active, so they expire
   // quickly to be re-rendered; articles are immutable and kept for the long
   // default. Computed once here and reused for every positive-cache write
@@ -552,6 +555,13 @@ async function getEntryHtml(id, kind, targetUrl, feedKey, story, stats) {
     if (stats) stats.l2++;
     entryCache.set(id, remote, ttl);
     return remote;
+  }
+  if (reuse) {
+    const good = await getLastGood(id);
+    if (good) {
+      if (stats) stats.stale++;
+      return good;
+    }
   }
   // If we recently failed to render this entry, don't retry it on this build:
   // serve the last good render if we have one, else re-throw the remembered
@@ -684,9 +694,9 @@ function buildRss(feed, items, selfUrl) {
  * rebuilds items from stored source stories. Renders are capped at `deadline`
  * (epoch ms): anything unfinished gets a link-out fallback and its item is
  * flagged `budgeted`; an item with a part whose render failed is flagged
- * `renderFailed`.
+ * `renderFailed`. `reuse` accepts saved renders of any age (see getEntryHtml).
  */
-async function assembleItems(feed, sources, baseUrl, { deadline }) {
+async function assembleItems(feed, sources, baseUrl, { deadline, reuse = false }) {
   const items = [];
   const tasks = [];
   for (const src of sources) {
@@ -764,7 +774,7 @@ async function assembleItems(feed, sources, baseUrl, { deadline }) {
   const stats = { l1: 0, l2: 0, rendered: 0, failed: 0, skipped: 0, stale: 0, budgeted: 0 };
   const renderAll = mapWithConcurrency(tasks, FETCH_CONCURRENCY, async (t) => {
     try {
-      put(t, await getEntryHtml(t.cacheId, t.kind, t.targetUrl, feed.key, t.story, stats));
+      put(t, await getEntryHtml(t.cacheId, t.kind, t.targetUrl, feed.key, t.story, stats, reuse));
       if (t.part === 'article') t.item.articleRendered = true;
     } catch (err) {
       // Surface the failure in the entry itself (with links out) instead of

@@ -85,8 +85,9 @@ story's rendered content is cached and only re-rendered when stale:
   duplicate.
 - **Stale-on-error**: if a re-render fails (e.g. an HN 429 on a comments
   refresh), the last good render keeps being served for up to `STALE_TTL_MS`
-  (24h) rather than degrading to the link-out card — a transient upstream error
-  means "slightly stale," not "unavailable."
+  (7 days) rather than degrading to the link-out card — a transient upstream
+  error means "slightly stale," not "unavailable." Sync downloads use these
+  saved renders too (see [Syncing with NetNewsWire](#syncing-with-netnewswire)).
 
 With [Upstash/Vercel KV](#configuration) configured, this cache persists across
 serverless cold starts and deploys; without it, an in-memory cache is used per
@@ -285,6 +286,9 @@ Compared with subscribing to the RSS feeds:
   load" page.
 
 It needs KV. State lives under `offlinerss:sync:` (an index of stories by the
+- **Catching up is cheap.** Downloads reuse a story's last good render for up
+  to `STALE_TTL_MS`, so a device that's been idle for days doesn't make the
+  server fetch everything again. The comments are as of that render.
 time they became visible, per-story records, and read/starred sets). Stories
 join the index from every feed build, both RSS requests and NetNewsWire
 refreshes (rebuilt at most every `SYNC_REFRESH_MINUTES`), and leave it after
@@ -319,7 +323,7 @@ see `.env.example`).
 | `ARTICLE_TTL_MS` | _(= `ENTRY_TTL_MS`)_ | How long a rendered **article** stays cached (immutable, so long) |
 | `COMMENTS_TTL_MS` | `1800000` (30m) | How long a rendered **discussion** stays cached before re-rendering to pick up new comments |
 | `FAIL_TTL_MS` | `600000` (10m) | How long a failed render is remembered (and skipped) before being retried |
-| `STALE_TTL_MS` | `86400000` (24h) | How long the last good render is kept to serve on a failed re-render (stale-on-error) before falling back to link-out |
+| `STALE_TTL_MS` | `604800000` (7 days) | How long the last good render is kept, for sync downloads and for when a re-render fails |
 | `ENTRY_MAX` | `500` | Max cached entries before LRU eviction |
 | `FETCH_CONCURRENCY` | `3` | Parallel page fetches per feed build |
 | `JINA_READER` | _(on)_ | Set `0`/`false`/`off`/`no` to disable the Jina fallback |
