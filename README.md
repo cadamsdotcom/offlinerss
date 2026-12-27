@@ -89,8 +89,9 @@ story's rendered content is cached and only re-rendered when stale:
   means "slightly stale," not "unavailable."
 
 With [Upstash/Vercel KV](#configuration) configured, this cache persists across
-serverless cold starts (and is namespaced per deploy, so a new deploy starts
-fresh); without it, an in-memory cache is used per instance.
+serverless cold starts and deploys; without it, an in-memory cache is used per
+instance. After changing how stories are rendered, bump `RENDER_VERSION` in
+`server.js` to re-render cached ones.
 
 ## Reading signals
 

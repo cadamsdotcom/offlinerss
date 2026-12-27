@@ -66,10 +66,10 @@ const COMMENTS_TTL_MS = parseInt(process.env.COMMENTS_TTL_MS || String(30 * 60 *
 const entryCache = new BoundedCache({ maxEntries: ENTRY_MAX, ttlMs: ARTICLE_TTL_MS });
 
 // Optional L2 cache that survives serverless cold starts (see lib/kvstore.js).
-// Disabled automatically when its env vars are absent. The deploy's git commit
-// (injected by Vercel) namespaces the keys, so a new deploy starts with a fresh
-// cache and never serves HTML rendered by older code; stale keys expire by TTL.
-const RENDER_VERSION = (process.env.VERCEL_GIT_COMMIT_SHA || 'dev').slice(0, 7);
+// Disabled automatically when its env vars are absent. RENDER_VERSION namespaces
+// the keys, so the cache survives deploys. Bump it when a change to the
+// rendered HTML should apply to already-cached stories; old keys expire by TTL.
+const RENDER_VERSION = 'v1';
 const entryStore = createKvStore({
   keyPrefix: `offlinerss:${RENDER_VERSION}:entry:`,
   ttlMs: ARTICLE_TTL_MS,
