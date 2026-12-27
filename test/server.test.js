@@ -107,3 +107,25 @@ test('debug page: load more shows more rows until there are none left', async ()
   assert.equal(rows(second), 150);
   assert.doesNotMatch(second, /Load more/);
 });
+
+test('labels and debug keep historical duration separate from the interest rating', async () => {
+  const guid = 'story:hn-42';
+  const duration = { version: 1, expectedSeconds: 60 };
+  const rating = { version: 2, expectedScore: 4.2, probabilities: [0, 0, 0, .8, .2] };
+  strings.set('offlinerss:item:' + guid, JSON.stringify({
+    guid, title: 'Example', feed: 'hn', firstServedAt: new Date(Date.now() - 60000).toISOString(),
+  }));
+  strings.set('offlinerss:duration:' + guid, JSON.stringify(duration));
+  const exported = async () => (await fetch(base + '/export/labels.jsonl?secret=secret')).json();
+  assert.equal((await exported()).prediction, null);
+  strings.set('offlinerss:interest:v2:' + guid, JSON.stringify(rating));
+  const row = await exported();
+  assert.deepEqual(row.prediction, rating);
+  assert.deepEqual(row.durationPrediction, duration);
+  const debug = await (await fetch(base + '/debug?secret=secret&guid=' + guid)).text();
+  assert.match(debug, /▲ 4\.20\/5/);
+  assert.match(debug, /probabilities/);
+  const preview = await (await fetch(base + '/debug/rating-request.json?secret=secret')).json();
+  assert.equal(preview.request.questions[0].levels[4].description, 'Extremely interested');
+  assert.deepEqual(upstream, []);
+});

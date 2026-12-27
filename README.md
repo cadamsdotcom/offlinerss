@@ -216,28 +216,42 @@ predicting a new story.
 
 ## Interest ratings
 
-With `OPENAI_API_KEY` set, RSS and sync titles show predicted engagement
-as ▲▲ (180s or more), ▲ (60s to under 180s), – (15s to under 60s),
-▼ (5s to under 15s) or ▼▼ (under 5s). A `?` marks missing
-estimates. The debug page still shows the estimated time, including the
-chance of skipping, comments and measured time on linked pages.
-NetNewsWire keeps titles it has already downloaded.
+With `OPENAI_API_KEY` set, the Decisions API estimates how interested you
+would be in each story if you had never seen it before. Both RSS and sync
+titles show the expected score rounded to the nearest level (ties round up).
 
-The Decisions API receives one score question per new story in a batch.
-Each history example contains only title, site, word count and observed
-seconds. Measured reads enter history on the next refresh. A sync read with
-no recorded view counts as zero seconds. This can include offline reads
-when the tracker could not report them. Inferring a skip from silence
-requires seven days
-and activity on other stories. Pending stories, unknown times, unresolved
-click-outs and bounces are excluded. With no examples,
-the server skips the API call.
+| Score | Symbol | Personal interest |
+|---|---|---|
+| 5 | ▲▲ | Extremely interested |
+| 4 | ▲ | Interested |
+| 3 | – | Neutral |
+| 2 | ▼ | Uninterested |
+| 1 | ▼▼ | Very uninterested |
 
-The five time ranges are zero, (0,15), [15,60), [60,300) and 300+ seconds.
-The server weights the reader's mean seconds in each range by its predicted
-probability. Empty ranges use 0, 7.5, 37.5, 180 and 300 seconds respectively.
-The labels export records `prediction.expectedSeconds`, the probabilities
-in range order, model, history size and timestamp.
+A `?` means no estimate is available. NetNewsWire keeps titles it already
+downloaded. Each submission keeps its own discussion and rating.
+
+Each new story contributes only its title, site and word count to its
+question. History examples also include active seconds, time away after
+clicks, estimated reading fraction when known, clicks on the original,
+thread expansion, stars and marking a story unread again. Short visits can
+reflect prior exposure. Time away can include unrelated activity.
+
+The history uses measured views and explicit stars or returns to unread.
+A sync read alone might be an offline read. It still appears in the labels
+export but never supplies a zero-second example. Silence, pending stories,
+bounces and unresolved click-outs are excluded. Without usable examples the
+server skips the API call.
+
+The labels export stores `prediction.version` 2, `expectedScore` (1–5),
+`probabilities` in ascending score order, model, history size and timestamp.
+The expected score is the probability-weighted mean of levels 1 to 5.
+Previous duration forecasts appear separately as `durationPrediction` until
+their existing expiry. No reset is needed when upgrading.
+
+For a blind review, sample 20 stories scored before you opened them, hide
+the scores and rate each title and site on the same scale. Compare afterwards
+and flag stories you already knew.
 
 ## Debugging
 
@@ -251,7 +265,7 @@ in range order, model, history size and timestamp.
   every server instance (kept in KV: last 300 entries, 14 days).
 - **Latest events** as they arrive (use *Auto-refresh* while reading a story).
 - **Stories** from the last few days (`&days=`) with their rating
-  (estimated time) and what the labels made of
+  (expected interest out of five) and what the labels made of
   them. Click one for its full event trail, sync state, prediction and label
   row (`&guid=`).
 
@@ -261,8 +275,8 @@ in range order, model, history size and timestamp.
 exact request the rating model would get for the newest stories (`&n=`), with
 its size, without sending it.
 
-**Reset ratings** (under *Maintenance*, after a confirmation prompt) deletes every stored forecast and the cached
-rating history (all keys under `offlinerss:duration:`). Stories still being served
+**Reset ratings** (under *Maintenance*, after a confirmation prompt) deletes stored interest forecasts and the cached
+rating history (all keys under `offlinerss:interest:v2:`). Stories still being served
 are re-rated on the next build; titles NetNewsWire has already downloaded
 don't change. Events, labels, sync state and the render cache are untouched.
 
