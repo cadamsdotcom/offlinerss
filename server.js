@@ -896,7 +896,6 @@ const RATING_API_URL = process.env.RATING_API_URL || 'https://api.openai.com/v1/
 const RATING_HISTORY_MAX = intEnv('RATING_HISTORY_MAX', 200);
 const RATING_HISTORY_DAYS = intEnv('RATING_HISTORY_DAYS', 60);
 const RATING_HISTORY_REFRESH_MS = intEnv('RATING_HISTORY_REFRESH_HOURS', 6) * 60 * 60 * 1000;
-const RATING_HOLDOUT_PERCENT = intEnv('RATING_HOLDOUT_PERCENT', 10);
 const RATING_TIMEOUT_MS = intEnv('RATING_TIMEOUT_MS', 15000);
 const predStore = createKvStore({ keyPrefix: PRED_PREFIX, ttlMs: ITEM_TTL_MS });
 const PRED_KEY = (guid) => PRED_PREFIX + guid;
@@ -974,8 +973,7 @@ async function rateItems(feed, items, { predict = true, deadline = Date.now() + 
   for (const item of items) {
     if (item.displayTitle) continue;
     const pred = RATINGS_ENABLED ? predCache.get(item.guid) : null;
-    const held = ratings.inHoldout(item.guid, RATING_HOLDOUT_PERCENT);
-    item.displayTitle = `${ratings.titleSymbol(pred, held)} ${item.title}`;
+    item.displayTitle = `${ratings.titleSymbol(pred)} ${item.title}`;
   }
 }
 
@@ -1069,7 +1067,6 @@ app.get('/debug', async (req, res) => {
     ]);
     const { rows, wpm, wpmSamples } = labelStories(stories, events, { now });
     rows.sort((a, b) => b.availableAt - a.availableAt);
-    for (const r of rows) r.held = ratings.inHoldout(r.guid, RATING_HOLDOUT_PERCENT);
     const titles = new Map(rows.map((r) => [r.guid, r.title]));
     const latest = [...events]
       .sort((a, b) => b.rx - a.rx)

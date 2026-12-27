@@ -218,7 +218,7 @@ predicting a new story.
 
 With `OPENAI_API_KEY` set, RSS and sync titles show predicted engagement
 as ▲▲ (180s or more), ▲ (60s to under 180s), – (15s to under 60s),
-▼ (5s to under 15s) or ▼▼ (under 5s). A `?` marks missing or held-out
+▼ (5s to under 15s) or ▼▼ (under 5s). A `?` marks missing
 estimates. The debug page still shows the estimated time, including the
 chance of skipping, comments and measured time on linked pages.
 NetNewsWire keeps titles it has already downloaded.
@@ -237,8 +237,7 @@ The five time ranges are zero, (0,15), [15,60), [60,300) and 300+ seconds.
 The server weights the reader's mean seconds in each range by its predicted
 probability. Empty ranges use 0, 7.5, 37.5, 180 and 300 seconds respectively.
 The labels export records `prediction.expectedSeconds`, the probabilities
-in range order, model, history size and timestamp. `RATING_HOLDOUT_PERCENT`
-keeps a stable sample of estimates hidden in the feed for evaluation.
+in range order, model, history size and timestamp.
 
 ## Debugging
 
@@ -252,7 +251,7 @@ keeps a stable sample of estimates hidden in the feed for evaluation.
   every server instance (kept in KV: last 300 entries, 14 days).
 - **Latest events** as they arrive (use *Auto-refresh* while reading a story).
 - **Stories** from the last few days (`&days=`) with their rating
-  (estimated time and holdout status) and what the labels made of
+  (estimated time) and what the labels made of
   them. Click one for its full event trail, sync state, prediction and label
   row (`&guid=`).
 
@@ -348,7 +347,6 @@ see `.env.example`).
 | `RATING_HISTORY_MAX` | `200` | Most history examples sent per request |
 | `RATING_HISTORY_DAYS` | `60` | How far back the history looks |
 | `RATING_HISTORY_REFRESH_HOURS` | `6` | How often the history is rebuilt (each rebuild starts a new prompt cache) |
-| `RATING_HOLDOUT_PERCENT` | `10` | Share of stories rated but not shown, for measuring the ratings' effect |
 | `RATING_TIMEOUT_MS` | `15000` | Longest wait for a rating response |
 | `SYNC_MAX_CONTENT_BYTES` | `8388608` (8MB) | Cap on item HTML per contents response; the rest are sent on the next sync |
 

@@ -58,14 +58,6 @@ test('malformed distributions yield no prediction', () => {
   }
 });
 
-test('holdout is stable per story and close to the requested share', () => {
-  const guids = Array.from({ length: 2000 }, (_, i) => `story:hn-${i}`);
-  const held = guids.filter((g) => r.inHoldout(g, 10)).length;
-  assert.ok(held > 140 && held < 260, `held ${held}`);
-  assert.equal(r.inHoldout('story:hn-1', 10), r.inHoldout('story:hn-1', 10));
-  assert.equal(r.inHoldout('story:hn-1', 0), false);
-});
-
 test('one timed example is usable and predictions contain only pre-read features', () => {
   const one = buildHistory([row(12000)], { now });
   const req = buildRequest({ model: 'test', history: { ...one, at: now }, stories: [row(0), row(1)] });
@@ -91,7 +83,6 @@ test('feed symbols use fixed thresholds before rounding, including real zero', (
     [0, '▼▼'], [4.99, '▼▼'], [5, '▼'], [14.99, '▼'], [15, '–'],
     [59.99, '–'], [60, '▲'], [179.99, '▲'], [180, '▲▲'],
   ]) assert.equal(r.titleSymbol({ expectedSeconds }), symbol);
-  assert.equal(r.titleSymbol({ expectedSeconds: 180 }, true), '?');
   assert.equal(r.titleSymbol(null), '?');
   assert.equal(r.titleSymbol({}), '?');
 });
