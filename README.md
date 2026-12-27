@@ -256,6 +256,8 @@ keeps a stable sample of estimates hidden in the feed for evaluation.
   them. Click one for its full event trail, sync state, prediction and label
   row (`&guid=`).
 
+*Load more* under each list shows more rows (`&log=`, `&events=`, `&stories=`).
+
 `&format=json` returns the same data. `/debug/rating-request.json` shows the
 exact request the rating model would get for the newest stories (`&n=`), with
 its size, without sending it.
@@ -284,11 +286,11 @@ Compared with subscribing to the RSS feeds:
   render failed is held back for up to `SYNC_FAILURE_GRACE_MINUTES` for a
   successful retry, so a temporary failure doesn't become a permanent "couldn't
   load" page.
-
-It needs KV. State lives under `offlinerss:sync:` (an index of stories by the
 - **Catching up is cheap.** Downloads reuse a story's last good render for up
   to `STALE_TTL_MS`, so a device that's been idle for days doesn't make the
   server fetch everything again. The comments are as of that render.
+
+It needs KV. State lives under `offlinerss:sync:` (an index of stories by the
 time they became visible, per-story records, and read/starred sets). Stories
 join the index from every feed build, both RSS requests and NetNewsWire
 refreshes (rebuilt at most every `SYNC_REFRESH_MINUTES`), and leave it after

@@ -72,3 +72,19 @@ test('a sync download reuses saved renders instead of fetching the story again',
   assert.match(items[0].summary.content, /saved article[\s\S]*saved comments/);
   assert.deepEqual(upstream, []);
 });
+
+test('debug page: load more shows more rows until there are none left', async () => {
+  lists.set('offlinerss:debug:log', Array.from({ length: 150 }, (_, i) =>
+    JSON.stringify({ t: Date.now(), area: 'test', level: 'info', msg: `entry-${i}.`, inst: 'x' })));
+  const page = async (path) => (await fetch(base + path)).text();
+  const rows = (html) => (html.match(/entry-\d+\./g) || []).length;
+
+  const first = await page('/debug?secret=secret&days=7&refresh=15');
+  assert.equal(rows(first), 100);
+  const href = first.match(/href="([^"]+#log)">Load more/)[1].replace(/&amp;/g, '&');
+  assert.match(href, /days=7&log=200&events=60&stories=150&refresh=15#log$/);
+
+  const second = await page(href);
+  assert.equal(rows(second), 150);
+  assert.doesNotMatch(second, /Load more/);
+});

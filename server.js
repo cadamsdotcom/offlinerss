@@ -1042,6 +1042,7 @@ app.get('/export/events.jsonl', async (req, res) => {
 
 // Debugging (see README "Debugging"). /debug shows status, the activity log,
 // the latest events and recent stories with their ratings and labels;
+// &log=, &events= and &stories= set how many of each to show;
 // &guid=<guid> adds one story's events, label and prediction; &format=json
 // returns the same data. /debug/rating-request.json shows the request the
 // rating model would get for the newest stories, without sending it.
@@ -1052,11 +1053,13 @@ app.get('/debug', async (req, res) => {
     const days = Math.min(Math.max(parseFloat(req.query.days) || 3, 0.1), 60);
     const since = now - days * DAY_MS;
     const guid = typeof req.query.guid === 'string' ? req.query.guid : null;
+    const count = (name, dflt) => Math.max(parseInt(req.query[name], 10) || dflt, 1);
+    const show = { log: count('log', 100), events: count('events', 60), stories: count('stories', 150) };
     const [kv, stories, events, logRaw, counts, history] = await Promise.all([
       kvStatus(),
       labelData.loadStories(since),
       labelData.loadEvents(since - DAY_MS, now),
-      syncKv.command(['LRANGE', DEBUG_LOG_KEY, '0', '99']),
+      syncKv.command(['LRANGE', DEBUG_LOG_KEY, '0', '-1']),
       syncKv.pipeline([
         ['ZCARD', 'offlinerss:sync:index'],
         ['SCARD', 'offlinerss:sync:read'],
@@ -1070,7 +1073,7 @@ app.get('/debug', async (req, res) => {
     const titles = new Map(rows.map((r) => [r.guid, r.title]));
     const latest = [...events]
       .sort((a, b) => b.rx - a.rx)
-      .slice(0, 60)
+      .slice(0, show.events)
       .map((e) => ({ ...e, title: titles.get(e.g) }));
 
     let detail = null;
@@ -1122,7 +1125,10 @@ app.get('/debug', async (req, res) => {
       history: history && { at: history.at, size: history.examples.length },
       wpm,
       wpmSamples,
-      log: (logRaw || []).map((x) => {
+      show,
+      totals: { log: (logRaw || []).length, events: events.length, stories: rows.length },
+      guid,
+      log: (logRaw || []).slice(0, show.log).map((x) => {
         try {
           return JSON.parse(x);
         } catch {
@@ -1130,7 +1136,7 @@ app.get('/debug', async (req, res) => {
         }
       }),
       events: latest,
-      stories: rows.slice(0, 150),
+      stories: rows.slice(0, show.stories),
       detail,
     };
     if (req.query.format === 'json') {
