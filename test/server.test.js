@@ -9,7 +9,9 @@ const assert = require('node:assert/strict');
 process.env.API_SECRET = 'secret';
 process.env.KV_REST_API_URL = 'http://kv.test';
 process.env.KV_REST_API_TOKEN = 'token';
-delete process.env.OPENAI_API_KEY;
+process.env.OPENAI_API_KEY = 'test';
+process.env.RATINGS = 'on';
+process.env.RATING_API_URL = 'http://decisions.test';
 
 const strings = new Map();
 const lists = new Map();
@@ -24,7 +26,7 @@ function kv([cmd, key, ...args]) {
     case 'LPUSH': lists.set(key, [...args.reverse(), ...(lists.get(key) || [])]); return 1;
     case 'LRANGE': return (lists.get(key) || []).slice(Number(args[0]), args[1] === '-1' ? undefined : Number(args[1]) + 1);
     case 'ZRANGEBYSCORE': case 'ZREVRANGEBYSCORE': case 'SMEMBERS': return [];
-    case 'SCAN': return ['0', []];
+    case 'SCAN': return ['0', [...strings.keys()].filter(k => k.startsWith(args[1].slice(0, -1)))];
     default: return 0;
   }
 }
@@ -32,6 +34,13 @@ function kv([cmd, key, ...args]) {
 globalThis.fetch = async (url, opts) => {
   const u = String(url);
   if (u.startsWith('http://127.0.0.1')) return realFetch(url, opts);
+  if (u === 'http://decisions.test') {
+    const request = JSON.parse(opts.body);
+    assert.deepEqual(request.input[1].content[0].data.history, [{ title: 'Earlier', starred: true }]);
+    return Response.json({ model: 'test', answers: request.questions.map(({ name }) => ({
+      name, type: 'score', probabilities: [0, 0, 0, 0, 1].map((probability, value) => ({ value, probability })),
+    })) });
+  }
   if (!u.startsWith('http://kv.test')) {
     upstream.push(u);
     throw new Error('offline');
@@ -53,6 +62,10 @@ test.after(() => server.close());
 
 test('a sync download reuses saved renders instead of fetching the story again', async () => {
   const id = itemIdFor('story:hn-1');
+  strings.set('offlinerss:duration:story:hn-1', JSON.stringify({ version: 1, expectedSeconds: 0 }));
+  strings.set('offlinerss:interest:v2:_observations', JSON.stringify({
+    at: Date.now(), examples: [{ title: 'Earlier', starred: true }], guids: ['other'],
+  }));
   strings.set(`offlinerss:sync:rec:${id}`, JSON.stringify({
     guid: 'story:hn-1',
     feed: 'hn',
@@ -69,6 +82,12 @@ test('a sync download reuses saved renders instead of fetching the story again',
   const { items } = await res.json();
 
   assert.equal(items.length, 1);
+  assert.equal(items[0].title, '▲▲ Old story');
+  const saved = JSON.parse(strings.get('offlinerss:interest:v2:story:hn-1'));
+  assert.equal(saved.expectedScore, 5);
+  assert.equal(saved.historySize, 1);
+  assert.equal(saved.model, 'test');
+  assert.ok(saved.at > 0);
   assert.match(items[0].summary.content, /saved article[\s\S]*saved comments/);
   assert.deepEqual(upstream, []);
 });

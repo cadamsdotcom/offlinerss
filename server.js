@@ -882,7 +882,7 @@ async function buildFeedXml(feed, selfUrl, baseUrl) {
 //   labels were computed with is in the X-Reader-Wpm header.
 // /export/events.jsonl?from=YYYY-MM-DD&to=YYYY-MM-DD  the raw event log for
 //   those UTC days (default: the last 7), for keeping a durable copy.
-const PRED_PREFIX = 'offlinerss:duration:';
+const PRED_PREFIX = 'offlinerss:interest:v2:';
 const labelData = createLabelData({ kv: syncKv, predPrefix: PRED_PREFIX });
 // Interest ratings (see README "Interest ratings" and lib/ratings.js). On
 // when OPENAI_API_KEY is set. New stories are rated once, in the build that
@@ -915,7 +915,7 @@ async function getRatingHistory() {
   }
   const since = now - RATING_HISTORY_DAYS * DAY_MS;
   const [stories, events] = await Promise.all([labelData.loadStories(since), labelData.loadEvents(since - DAY_MS, now)]);
-  const { rows } = labelStories(stories, events, { now });
+  const { rows } = labelStories(stories, events.filter(e => e.rx <= now), { now });
   historyMem = { at: now, ...ratings.buildHistory(rows, { now, maxRows: RATING_HISTORY_MAX }) };
   await predStore.set('_observations', JSON.stringify(historyMem), RATING_HISTORY_REFRESH_MS);
   return historyMem;
